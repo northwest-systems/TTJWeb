@@ -5,6 +5,7 @@ import hmac
 import html
 import json
 import os
+import re
 import secrets
 import shlex
 import shutil
@@ -50,6 +51,9 @@ MANAGE = {
 }
 EXECUTE = {"run.start", "run.finish", "run.progress"}
 WRITE = MANAGE | EXECUTE
+LEGACY_PROTOCOL = "TTJ/1.0.0"
+CURRENT_PROTOCOL = "TTJ/1.1.0"
+LEGACY_READ = {"project.list", "project.snapshot", "knowledge.get", "knowledge.list", "events.wait"}
 HTML_ROUTES = {"/", "/tree", "/kanban", "/list", "/timeline", "/settings"}
 PUBLIC_AUTH_ASSETS = {
     "/style.css",
@@ -298,17 +302,22 @@ class CoreError(Exception):
 
 
 class CoreClient:
-    def __init__(self, executable, home, actor):
-        self.executable = executable
+    def __init__(self, executable, home, actor, protocol=CURRENT_PROTOCOL):
+        self.command = [executable] if isinstance(executable, str) else list(executable)
         self.home = home
         self.actor = actor
+        self.protocol = protocol
+
+    @property
+    def legacy(self):
+        return self.protocol == LEGACY_PROTOCOL
 
     def invoke(self, method, params):
-        command = [self.executable]
+        command = list(self.command)
         if self.home:
             command += ["--home", self.home]
         command += ["rpc"]
-        request = {"jsonrpc": "2.0", "protocol": "TTJ/1.1.0", "id": "web", "method": method, "params": params}
+        request = {"jsonrpc": "2.0", "protocol": self.protocol, "id": "web", "method": method, "params": params}
         try:
             result = subprocess.run(command, input=json.dumps(request, ensure_ascii=False) + "\n", capture_output=True, text=True, encoding="utf-8", timeout=35)
         except (OSError, subprocess.TimeoutExpired) as error:
@@ -316,7 +325,9 @@ class CoreClient:
         try:
             response = json.loads(result.stdout)
         except json.JSONDecodeError as error:
-            raise CoreError(result.stderr.strip() or "TTJCoreの応答を読み取れません。") from error
+            raise CoreError("TTJCoreの応答を読み取れません。") from error
+        if response.get("protocol") != self.protocol:
+            raise CoreError("設定とTTJCoreのプロトコルが一致しません。")
         if "error" in response:
             raise CoreError(response["error"]["message"], response["error"]["code"])
         if result.returncode or "result" not in response:
@@ -325,7 +336,7 @@ class CoreClient:
         return value.get("value", value)
 
     def watch_prefix(self):
-        command = [self.executable]
+        command = list(self.command)
         if self.home:
             command += ["--home", self.home]
         distro = os.environ.get("WSL_DISTRO_NAME")
@@ -340,12 +351,48 @@ class CoreClient:
         if not {"run.progress", "ticket.snapshot"} <= methods:
             raise CoreError("進捗API対応版のTTJCoreが必要です。--coreと--homeを確認してください。")
 
+    def legacy_ticket_snapshot(self, ticket_id):
+        ticket = self.invoke("ticket.get", {"id": ticket_id})
+        task = self.invoke("task.get", {"id": ticket["record"]["task"]})
+        job_list = self.invoke("job.list", {"parent": ticket_id})
+        jobs = {row["record"]["id"]: row for row in job_list["items"]}
+        current_job = None
+        runs_by_job = {}
+        cursor = job_list["cursor"]
+        for job_id in ticket["record"]["jobs"]:
+            job = jobs.get(job_id)
+            if not job:
+                continue
+            if current_job is None and job["record"]["status"] not in {"completed", "canceled"}:
+                current_job = job
+            run_list = self.invoke("run.list", {"parent": job_id})
+            cursor = max(cursor, run_list["cursor"])
+            runs_by_job[job_id] = run_list["items"]
+        current_runs = runs_by_job.get(current_job["record"]["id"], []) if current_job else []
+        return {
+            "project_id": task["record"]["project"],
+            "ticket": ticket,
+            "task": task,
+            "job": current_job,
+            "run": max(current_runs, key=lambda run: run["record"]["generation"], default=None),
+            "runs_by_job": runs_by_job,
+            "cursor": cursor,
+        }
+
     def request(self, method, params):
         if method not in READ | MANAGE | EXECUTE:
             raise CoreError("この操作はTTJWebから利用できません。", -32601)
         params = dict(params)
         params.pop("actor", None)
         params.pop("mode", None)
+        if self.legacy:
+            if method == "ticket.snapshot":
+                ticket_id = params.get("id")
+                if not isinstance(ticket_id, str) or not ticket_id:
+                    raise CoreError("対象のTicketが必要です。", -32602)
+                return self.legacy_ticket_snapshot(ticket_id)
+            if method not in LEGACY_READ:
+                raise CoreError("この操作は読み取り専用の接続先では利用できません。", -32601)
         if method in READ:
             return self.invoke(method, params)
         if method == "task.purge":
@@ -384,11 +431,35 @@ def png_to_ico(png_bytes):
     return struct.pack("<HHHBBBBHHII", 0, 1, 1, 0, 0, 0, 0, 1, 32, len(png_bytes), 22) + png_bytes
 
 
-def make_handler(client, *, allow_hosts=(), auth_token=None, read_only=False):
+def load_profiles(path):
+    items = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(items, list) or not items:
+        raise ValueError("プロファイルを配列で指定してください。")
+    profiles = {}
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("プロファイル設定はオブジェクトで指定してください。")
+        key, label, command, protocol = (item.get(field) for field in ("id", "label", "command", "protocol"))
+        home, actor = item.get("home"), item.get("actor", "ttjweb")
+        if (
+            not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", key) or key in profiles
+            or not isinstance(label, str) or not label.strip()
+            or not isinstance(command, list) or not command or not all(isinstance(arg, str) and arg for arg in command)
+            or protocol not in (CURRENT_PROTOCOL, LEGACY_PROTOCOL)
+            or (home is not None and (not isinstance(home, str) or not home))
+            or not isinstance(actor, str) or not actor
+        ):
+            raise ValueError("プロファイル設定に無効な値があります。")
+        profiles[key] = (label, CoreClient(command, home, actor, protocol))
+    return profiles
+
+
+def make_handler(client=None, *, allow_hosts=(), auth_token=None, read_only=False, profiles=None):
     normalized_allow_hosts = normalize_allow_hosts(allow_hosts)
     allow_hosts_set = set(normalized_allow_hosts)
     configured_token = auth_token if isinstance(auth_token, str) and auth_token else None
     read_only_mode = bool(read_only)
+    profiles = dict(profiles or {})
     session_secret = secrets.token_bytes(32)
     expected_cookie = (
         hmac.new(session_secret, configured_token.encode("utf-8"), hashlib.sha256).hexdigest()
@@ -479,15 +550,33 @@ def make_handler(client, *, allow_hosts=(), auth_token=None, read_only=False):
                 parts.append("Secure")
             return "; ".join(parts)
 
-        def meta_payload(self):
-            return {
-                "actor": client.actor,
-                "protocol": "TTJ/1.1.0",
-                "watch_prefix": client.watch_prefix(),
+        def profile_id(self):
+            keys = parse_qs(urlsplit(self.path).query, keep_blank_values=True).get("profile", [])
+            if len(keys) > 1:
+                raise KeyError
+            return keys[0] if keys else None
+
+        def target(self, profile_id):
+            if profiles:
+                return profiles[profile_id][1]
+            if profile_id is not None:
+                raise KeyError
+            return client
+
+        def meta_payload(self, profile_id, target):
+            payload = {
+                "actor": target.actor,
+                "protocol": target.protocol,
                 "allowHosts": list(normalized_allow_hosts),
-                "readOnly": read_only_mode,
+                "readOnly": read_only_mode or target.legacy,
                 "authEnabled": bool(configured_token),
             }
+            if profiles:
+                payload["profile"] = profile_id
+                payload["profiles"] = [{"id": key, "label": label} for key, (label, _) in profiles.items()]
+            else:
+                payload["watch_prefix"] = target.watch_prefix()
+            return payload
 
         def do_GET(self):
             if not self.valid_host():
@@ -507,7 +596,15 @@ def make_handler(client, *, allow_hosts=(), auth_token=None, read_only=False):
                     return
 
             if path in {"/api/meta", "/api/config"}:
-                self.send(200, self.meta_payload())
+                try:
+                    profile_id = self.profile_id()
+                    if profiles and profile_id is None:
+                        profile_id = next(iter(profiles))
+                    target = self.target(profile_id)
+                except KeyError:
+                    self.send(404, {"error": "接続先が登録されていません。"})
+                    return
+                self.send(200, self.meta_payload(profile_id, target))
             elif path in STATIC:
                 filename, content_type = STATIC[path]
                 data = (Path(__file__).parent / "static" / filename).read_bytes()
@@ -593,6 +690,11 @@ def make_handler(client, *, allow_hosts=(), auth_token=None, read_only=False):
                 self.send(415, {"error": "JSONで操作を指定してください。"})
                 return
             try:
+                target = self.target(self.profile_id())
+            except KeyError:
+                self.send(404, {"error": "登録済みの接続先を指定してください。"})
+                return
+            try:
                 length = int(self.headers.get("Content-Length", "0"))
                 if length <= 0:
                     raise ValueError("JSONのリクエストが必要です。")
@@ -603,10 +705,10 @@ def make_handler(client, *, allow_hosts=(), auth_token=None, read_only=False):
                 if not isinstance(body, dict) or not isinstance(body.get("method"), str) or not isinstance(body.get("params", {}), dict):
                     raise ValueError("methodとparamsが必要です。")
                 method = body["method"]
-                if read_only_mode and method in WRITE:
-                    self.send(403, {"error": "読み取り専用モード（--read-only）のため変更操作は実行できません。"})
+                if (read_only_mode or target.legacy) and method in WRITE:
+                    self.send(403, {"error": "読み取り専用のため変更操作は実行できません。"})
                     return
-                result = client.request(method, body.get("params", {}))
+                result = target.request(method, body.get("params", {}))
                 self.send(200, {"result": result})
             except (ValueError, UnicodeDecodeError) as error:
                 self.send(400, {"error": str(error)})
@@ -621,6 +723,7 @@ def main():
     parser.add_argument("--core", default="ttjcore", help="進捗API対応のttjcore実行ファイル")
     parser.add_argument("--home", help="TTJCoreのprofile")
     parser.add_argument("--actor", default="ttjweb", help="ホスト側で許可済みの管理主体")
+    parser.add_argument("--profiles", help="接続先のJSON設定ファイル。先頭のプロファイルが既定")
     parser.add_argument("--port", type=int, default=8765, help="ローカルHTTPポート。0で空きポート")
     parser.add_argument(
         "--allow-host",
@@ -639,13 +742,18 @@ def main():
         help="読み取り専用モード（WRITE系RPCを403で拒否）",
     )
     args = parser.parse_args()
-    executable = shutil.which(args.core)
-    if not executable:
-        parser.error("ttjcoreが見つかりません。--coreで実行ファイルを指定してください。")
-    client = CoreClient(executable, args.home, args.actor)
+    client = None
+    profiles = None
     try:
-        client.check()
-    except CoreError as error:
+        if args.profiles:
+            profiles = load_profiles(args.profiles)
+        else:
+            executable = shutil.which(args.core)
+            if not executable:
+                parser.error("ttjcoreが見つかりません。--coreで実行ファイルを指定してください。")
+            client = CoreClient(executable, args.home, args.actor)
+            client.check()
+    except (CoreError, OSError, ValueError) as error:
         parser.error(str(error))
 
     allow_hosts = normalize_allow_hosts(args.allow_host, env_value=os.environ.get("TTJWEB_ALLOW_HOSTS"))
@@ -654,7 +762,7 @@ def main():
         auth_token = None
     read_only = bool(args.read_only or os.environ.get("TTJWEB_READ_ONLY", "").strip().lower() in {"1", "true", "yes"})
 
-    handler = make_handler(client, allow_hosts=allow_hosts, auth_token=auth_token, read_only=read_only)
+    handler = make_handler(client, allow_hosts=allow_hosts, auth_token=auth_token, read_only=read_only, profiles=profiles)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), handler)
     flags = []
     if allow_hosts:

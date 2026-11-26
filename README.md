@@ -41,6 +41,15 @@ python3 server.py --home ~/sample/path/sample.profile
 
 表示されたhttp://127.0.0.1:8765を開きます。CoreがPATHにない場合は--coreに実行ファイルのパス（例: `~/sample/path/ttjcore`）、ポートを変える場合は--portを指定します。--port 0は空きポートを使います。--actorで管理主体を変える場合はCoreにも同じ主体の許可が必要です。
 
+複数の起動済み Core を同じ TTJWeb で参照するには、サーバー側の JSON ファイルを `python server.py --profiles profiles.json` で指定し、画面の「設定」から Core プロファイルを選びます。配列の先頭が既定の接続先です。`command` には実行ファイルと起動引数を配列で指定します。`home` を省略すると Core 側の既定プロファイルを使い、`actor` を省略すると `ttjweb` を使います。TTJ/1.0.0 の接続先は閲覧専用です。
+
+```json
+[
+  {"id": "sample", "label": "サンプル", "command": ["ttjcore"], "home": "sample-profile", "protocol": "TTJ/1.1.0"},
+  {"id": "legacy", "label": "既存プロジェクト", "command": ["ttjcore-legacy"], "protocol": "TTJ/1.0.0"}
+]
+```
+
 ## 作業の流れ
 
 1. ProjectとTaskを作成し、目標と達成条件を登録する。

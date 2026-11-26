@@ -118,6 +118,9 @@ function loadInitialTreeDirection(route) {
 
 const initialRoute = loadInitialRoute();
 const initialTreeDir = loadInitialTreeDirection(initialRoute);
+const requestedProfile = isOrcaPanelMode() ? null : new URLSearchParams(location.search).get("profile");
+let leavingProfile = false;
+let connectionStatus = "接続を確認中";
 let externalThemeScheme = null;
 
 const state = {
@@ -155,7 +158,8 @@ const state = {
   },
 };
 
-const isReadOnly = () => Boolean(state.config?.readOnly);
+const isReadOnly = () => leavingProfile || Boolean(state.config?.readOnly);
+const isLegacy = () => state.config.protocol === "TTJ/1.0.0";
 const READ_ONLY_TIP = "読み取り専用モードのため操作できません";
 
 const modalState = {
@@ -463,6 +467,10 @@ function workerName(workerId) {
   return state.workers.find(worker => worker.record.id === workerId)?.record.name || workerId || "未割当";
 }
 
+function ticketAssignee(record) {
+  return isLegacy() ? (record.assignee || []).join(" · ") || "未割り当て" : workerName(record.worker_id);
+}
+
 function setDetailError(error) {
   const el = $("detail-error");
   if (!el) return;
@@ -476,6 +484,7 @@ function setDetailError(error) {
 }
 
 function showError(error) {
+  if (leavingProfile) return;
   const message = error?.message || String(error);
   if ($("detail-modal")?.open) {
     setDetailError(message);
@@ -500,9 +509,14 @@ function clearError() {
 }
 
 function connected(ready) {
+  if (leavingProfile) ready = false;
+  connectionStatus = ready ? "接続中" : "未接続";
   const dot = $("connection-dot");
+  const profile = state.config.profiles?.find(item => item.id === state.config.profile);
   dot.classList.toggle("ready", ready);
-  dot.title = ready ? "TTJCore 接続中" : "再接続を待っています";
+  dot.title = [profile?.label, ready ? "TTJCore 接続中" : "TTJCore 未接続"].filter(Boolean).join(" · ");
+  const status = $("profile-connection-status");
+  if (status) status.textContent = connectionStatus;
 }
 
 /* ================================
@@ -808,9 +822,16 @@ function currentRouteState() {
   };
 }
 
+function profileUrl(url, profile = state.config.profile ?? requestedProfile) {
+  if (profile === null || profile === undefined) return url;
+  const target = new URL(url, location.origin);
+  target.searchParams.set("profile", profile);
+  return target.pathname + target.search;
+}
+
 function syncUrl(mode = "replace") {
   if (!isOrcaPanelMode()) {
-    const next = routeUrl(currentRouteState());
+    const next = profileUrl(routeUrl(currentRouteState()));
     const current = location.pathname + location.search;
     if (mode !== "none" && next !== current) {
       if (mode === "push") history.pushState({}, "", next);
@@ -833,7 +854,7 @@ async function fetchMeta() {
   if (bridge && typeof bridge.getMeta === "function") {
     return await bridge.getMeta();
   }
-  const response = await fetch("/api/meta", { cache: "no-store" });
+  const response = await fetch(profileUrl("/api/meta"), { cache: "no-store" });
   if (response.status === 401) {
     location.reload();
     throw new Error("認証が必要です。");
@@ -844,6 +865,7 @@ async function fetchMeta() {
 }
 
 async function api(method, params = {}, signal) {
+  if (leavingProfile) throw new DOMException("接続先を切り替えています。", "AbortError");
   if (!method.endsWith(".list") && !method.endsWith(".get") && !method.endsWith(".snapshot") && method !== "events.wait") {
     params = { ...params, operation: crypto.randomUUID() };
   }
@@ -853,17 +875,19 @@ async function api(method, params = {}, signal) {
     connected(true);
     return result;
   }
-  const response = await fetch("/api/call", {
+  const response = await fetch(profileUrl("/api/call"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ method, params }),
     signal,
   });
+  if (leavingProfile) throw new DOMException("接続先を切り替えています。", "AbortError");
   if (response.status === 401) {
     location.reload();
     throw new Error("認証が必要です。");
   }
   const body = await response.json();
+  if (leavingProfile) throw new DOMException("接続先を切り替えています。", "AbortError");
   if (!response.ok) throw new Error(body.error || "操作に失敗しました");
   connected(true);
   return body.result;
@@ -966,6 +990,7 @@ function parseRefsTextarea(raw) {
 }
 
 async function loadPeople() {
+  if (isLegacy()) return;
   const [workers, sessions] = await Promise.all([api("worker.list"), api("session.list")]);
   state.workers = workers.items;
   state.sessions = sessions.items;
@@ -1241,15 +1266,16 @@ function setTreeDirection(nextDir, { persist = true, historyMode = "push", refit
 }
 
 function renderHeaderState() {
+  document.querySelector(".brand")?.setAttribute("href", profileUrl("/?view=tree"));
   for (const link of $("view-tabs").querySelectorAll("[data-view]")) {
     const view = link.dataset.view;
-    link.href = routeUrl({
+    link.href = profileUrl(routeUrl({
       view,
       ...(view === "tree" || state.treeDirectionExplicit ? { dir: state.treeDirection } : {}),
       projectId: state.projectId,
       taskId: state.taskId,
       ticketId: state.ticketId,
-    });
+    }));
     if (view === state.view) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
     link.onclick = event => {
@@ -1275,6 +1301,7 @@ function renderHeaderState() {
   $("new-task").disabled = !hasProject || readOnly;
   $("new-task").title = readOnly ? READ_ONLY_TIP : "Taskを追加";
   $("open-knowledge").disabled = !hasProject;
+  $("manage-people").hidden = isLegacy();
   $("new-ticket").disabled = !hasProject || nonTerminalTasks().length === 0 || readOnly;
   $("new-ticket").title = readOnly ? READ_ONLY_TIP : "Ticketを追加";
   syncFilterControls();
@@ -1580,7 +1607,7 @@ function renderTree() {
         const criteriaCount = (record.criteria || []).length;
         summaryText = `達成条件 ${criteriaCount}件 · Ticket ${item.ticketCount}件`;
       } else {
-        const person = workerName(record.worker_id);
+        const person = ticketAssignee(record);
         const done = item.jobs.filter(job => job.record.status === "completed").length;
         const depNote = item.dependsTitles?.length ? ` · 先行 ${item.dependsTitles.length}件` : "";
         summaryText = `${person} · ${done}/${item.jobs.length} Job${depNote}`;
@@ -1917,7 +1944,7 @@ function renderKanban() {
           title.title = card.objective;
 
           const midSlot = node("div", "kanban-mid-slot");
-          if (card.progress) {
+          if (card.progress && !isLegacy()) {
             const hasPercent = card.progress.percent !== undefined && card.progress.percent !== null;
             const progRow = node("div", "kanban-progress-row");
             progRow.append(
@@ -1931,7 +1958,8 @@ function renderKanban() {
             bar.append(fill);
             midSlot.append(bar);
           } else {
-            const person = workerName(card.workerId);
+            const ticket = isLegacy() ? findTicketItem(card.ticketId)?.ticketEntry?.ticket : null;
+            const person = ticket ? ticketAssignee(ticket.record) : workerName(card.workerId);
             const depNote = card.hasDependencies ? ` · 先行 ${card.dependsIds.length}件` : "";
             const metaText = card.summary || `${person}${depNote}`;
             const metaLine = node("div", "kanban-meta-line", metaText);
@@ -2029,7 +2057,7 @@ function renderList() {
         sub = `Task · 達成条件 ${(record.criteria || []).length}件 · Ticket ${item.ticketCount}件`;
       } else {
         const done = item.jobs.filter(job => job.record.status === "completed").length;
-        sub = `Ticket · ${workerName(record.worker_id)} · ${done}/${item.jobs.length} Job`;
+        sub = `Ticket · ${ticketAssignee(record)} · ${done}/${item.jobs.length} Job`;
       }
       const subEl = node("div", "list-row-sub", sub);
       subEl.title = sub;
@@ -2525,7 +2553,7 @@ function renderTicketModal(ticketId) {
   const jobList = node("div", "modal-row-list");
   for (const job of snapshotJobs) {
     const isCurrent = liveJob?.record?.id === job.record.id
-      || (!liveJob && ["doing", "waiting", "blocked"].includes(job.record.status));
+      || (!isLegacy() && !liveJob && ["doing", "waiting", "blocked"].includes(job.record.status));
     const rowEl = node("div", "modal-item-row" + (isCurrent ? " is-active" : ""));
     rowEl.setAttribute("role", "button");
     rowEl.tabIndex = 0;
@@ -2550,7 +2578,19 @@ function renderTicketModal(ticketId) {
   sections.push(detailSection("Job一覧 · 上から順に実行", jobList));
 
   // Current Job Run Progress & Execution Controls
-  if (liveJob) {
+  if (liveJob && isLegacy()) {
+    const activity = node("div", "modal-row-list");
+    const current = node("div", "modal-item-row");
+    current.append(statusBadge(liveJob.record.status), node("span", "modal-item-title", liveJob.record.objective));
+    activity.append(current);
+    if (liveRun) {
+      const runStatus = liveRun.active ? "実行中" : liveRun.record.ended ? "終了" : "停止・未確認";
+      activity.append(node("p", "detail-text", `Run · ${runStatus} · ${liveRun.record.id}`));
+    } else {
+      activity.append(node("p", "detail-text", "実行履歴はありません。"));
+    }
+    sections.push(detailSection("現在のJob", activity));
+  } else if (liveJob) {
     const runCard = node("div", "run-card");
     const runHeader = node("div", "run-card-header");
     const runTitle = node("div", "run-card-title");
@@ -2746,12 +2786,17 @@ function renderTicketModal(ticketId) {
   if ((record.artifacts || []).length) {
     sections.push(detailSection("成果物（artifacts）", node("p", "detail-text", record.artifacts.join("\n"))));
   }
+  if (isLegacy() && record.handoffs?.length) {
+    const handoffs = node("ul", "detail-criteria");
+    for (const handoff of record.handoffs) handoffs.append(node("li", "", handoff));
+    sections.push(detailSection("引き継ぎ（Handoff）", handoffs));
+  }
   if (record.cancel_reason) {
     sections.push(detailSection("中止理由", node("p", "detail-text", record.cancel_reason)));
   }
 
-  const person = workerName(record.worker_id);
-  const assigneeText = record.session_id ? `${person}（${record.session_id}）` : person;
+  const person = ticketAssignee(record);
+  const assigneeText = !isLegacy() && record.session_id ? `${person}（${record.session_id}）` : person;
   sections.push(detailSection("担当", node("p", "detail-text", assigneeText)));
 
   const depends = record.depends || [];
@@ -2792,7 +2837,8 @@ function renderTicketModal(ticketId) {
   editFooterBtn.disabled = isEnd || readOnly;
   if (readOnly) editFooterBtn.title = READ_ONLY_TIP;
   editFooterBtn.onclick = () => openEditTicketDialog(ticket);
-  leftFooter.append(watchBtn, editFooterBtn);
+  if (state.config.watch_prefix) leftFooter.append(watchBtn);
+  leftFooter.append(editFooterBtn);
 
   const rightFooter = node("div", "modal-actions");
   if (!isEnd) {
@@ -2882,8 +2928,10 @@ function renderJobModal(jobId) {
     sections.push(detailSection("結果", node("p", "detail-text", record.result)));
   }
 
-  const runs = [...(record.runs || [])];
-  if (liveDetail?.run && liveJob && !runs.some(r => r.id === liveDetail.run.record.id)) {
+  const runs = isLegacy()
+    ? (liveDetail?.runs_by_job?.[jobId] || []).map(run => ({ ...run.record, active: run.active }))
+    : [...(record.runs || [])];
+  if (!isLegacy() && liveDetail?.run && liveJob && !runs.some(r => r.id === liveDetail.run.record.id)) {
     runs.push({ ...liveDetail.run.record, active: liveDetail.run.active, progress: liveDetail.run.progress });
   }
   if (runs.length) {
@@ -2907,7 +2955,7 @@ function renderJobModal(jobId) {
       runList.append(item);
     }
     sections.push(detailSection(`実行履歴（${runs.length}件）`, runList));
-  } else {
+  } else if (!isLegacy() || liveDetail) {
     sections.push(detailSection("実行履歴", node("p", "detail-text", "まだ実行履歴はありません。")));
   }
 
@@ -3072,6 +3120,35 @@ function renderSettingsPanel() {
 
   const sections = [];
 
+  if (state.config.profiles?.length) {
+    const select = node("select", "btn secondary");
+    select.setAttribute("aria-label", "Core プロファイル");
+    const status = node("p", "helper", connectionStatus);
+    status.id = "profile-connection-status";
+    for (const profile of state.config.profiles) {
+      const option = node("option", "", profile.label);
+      option.value = profile.id;
+      select.append(option);
+    }
+    select.value = state.config.profile;
+    select.disabled = leavingProfile;
+    select.onchange = () => {
+      if (select.value === state.config.profile || leavingProfile) return;
+      const profile = select.value;
+      const next = profileUrl(routeUrl({ view: state.view, modal: "settings" }), profile);
+      leavingProfile = true;
+      pauseApp();
+      connectionStatus = "切替中";
+      state.projects = [];
+      state.projectId = state.taskId = state.ticketId = null;
+      state.snapshot = state.detail = null;
+      render();
+      $("panel-modal").querySelector('[aria-label="Core プロファイル"]').value = profile;
+      location.replace(next);
+    };
+    sections.push(detailSection("Core プロファイル", select, status));
+  }
+
   // 1. Theme
   sections.push(detailSection(
     "テーマ",
@@ -3113,10 +3190,10 @@ function renderSettingsPanel() {
   addInfo("接続モード", readOnly ? "読み取り専用（Read-only）" : "読み書き可能");
   addInfo("トークン認証", authEnabled ? "有効" : "無効（ローカル / Tailnet 限定）");
   addInfo("許可ホスト", allowHosts.length ? allowHosts.join(", ") : "ローカルのみ（127.0.0.1 / localhost）");
-  addInfo("OSC 7501 監視コマンド", state.config.watch_prefix || "ttjcore", true);
+  if (state.config.watch_prefix) addInfo("OSC 7501 監視コマンド", state.config.watch_prefix, true);
 
   const connChildren = [infoList];
-  if (readOnly) {
+  if (readOnly && !isLegacy()) {
     connChildren.unshift(node("p", "helper", "このサーバーは --read-only で起動されているため、作成・編集・削除・実行操作は無効化されています。"));
   }
   if (authEnabled && !isOrcaPanelMode()) {
@@ -3219,7 +3296,8 @@ function renderSettingsPanel() {
   peopleBtn.type = "button";
   peopleBtn.onclick = () => openPeoplePanel();
 
-  mgmtWrap.append(renameBtn, deleteProjBtn, peopleBtn);
+  mgmtWrap.append(renameBtn, deleteProjBtn);
+  if (!isLegacy()) mgmtWrap.append(peopleBtn);
   const mgmtLabel = project
     ? `Project・作業主体管理（選択中: ${project.record.name}）`
     : "Project・作業主体管理";
@@ -4940,12 +5018,15 @@ async function bootstrapApp() {
     state.config = {
       actor: "ttjweb",
       protocol: "TTJ/1.1.0",
-      watch_prefix: "ttjcore",
+      watch_prefix: meta?.profiles ? null : "ttjcore",
       allowHosts: [],
       readOnly: false,
       authEnabled: false,
       ...(meta || {}),
     };
+    if (initialRoute.modal === "settings" && state.config.profiles) {
+      openPanelModal("settings", { historyMode: "none" });
+    }
     await loadPeople();
     await loadProjects(
       state.projectId || initialRoute.projectId,
@@ -4963,6 +5044,13 @@ async function bootstrapApp() {
     return { ok: false, error };
   }
 }
+
+window.addEventListener("pagehide", () => {
+  if (state.config.profiles) pauseApp();
+});
+window.addEventListener("pageshow", event => {
+  if (event.persisted && state.config.profiles) location.reload();
+});
 
 async function refreshNow({ silent = true } = {}) {
   try {

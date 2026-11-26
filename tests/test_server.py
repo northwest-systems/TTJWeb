@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from http.server import ThreadingHTTPServer
 
-from server import CoreClient, CoreError, make_handler, normalize_allow_hosts
+from server import CoreClient, CoreError, LEGACY_PROTOCOL, make_handler, normalize_allow_hosts
 from scripts.sync_orca_plugin import check_sync
 
 
@@ -108,6 +108,99 @@ class AuthorityTests(unittest.TestCase):
         method, params = self.core.calls[-1]
         self.assertEqual(method, "knowledge.list")
         self.assertEqual(params, {"parent": "pj-abcdef-1"})
+
+
+class ProfileTests(unittest.TestCase):
+    def test_legacy_detail_uses_only_read_methods_and_preserves_real_runs(self):
+        core = CoreClient("legacy", None, "owner", LEGACY_PROTOCOL)
+        ticket = {"record": {"task": "task", "jobs": ["done", "current"], "handoffs": ["local work"]}}
+        task = {"record": {"project": "project"}}
+        current = {"record": {"id": "current", "status": "todo"}}
+        done = {"record": {"id": "done", "status": "completed"}}
+        run = {"active": False, "record": {"id": "run", "job": "done", "generation": 1}}
+        calls = []
+
+        def invoke(method, params):
+            calls.append((method, params))
+            return {
+                ("ticket.get", "ticket"): ticket,
+                ("task.get", "task"): task,
+                ("job.list", "ticket"): {"items": [current, done], "cursor": 4},
+                ("run.list", "done"): {"items": [run], "cursor": 5},
+                ("run.list", "current"): {"items": [], "cursor": 5},
+            }[(method, params.get("id", params.get("parent")))]
+
+        core.invoke = invoke
+        detail = core.request("ticket.snapshot", {"id": "ticket", "actor": ["forged"]})
+        self.assertEqual(detail, {
+            "ticket": ticket, "task": task, "job": current, "run": None,
+            "project_id": "project", "runs_by_job": {"done": [run], "current": []}, "cursor": 5,
+        })
+        self.assertEqual(calls, [
+            ("ticket.get", {"id": "ticket"}), ("task.get", {"id": "task"}),
+            ("job.list", {"parent": "ticket"}), ("run.list", {"parent": "done"}),
+            ("run.list", {"parent": "current"}),
+        ])
+
+    def test_profile_is_bound_to_each_http_request_even_while_waiting(self):
+        sample, legacy = FakeCore(), FakeCore()
+        legacy.protocol = LEGACY_PROTOCOL
+        entered, release = threading.Event(), threading.Event()
+        invoke = sample.invoke
+
+        def wait(method, params):
+            if method == "events.wait":
+                entered.set()
+                if not release.wait(5):
+                    raise CoreError("timeout")
+                return {"cursor": 8, "events": [{"source": "sample"}]}
+            return invoke(method, params)
+
+        sample.invoke = wait
+        with ThreadingHTTPServer(("127.0.0.1", 0), make_handler(profiles={
+            "sample": ("Sample", sample), "legacy": ("Legacy", legacy),
+        })) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            port = server.server_address[1]
+
+            def request(path, method=None, params=None):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=6)
+                try:
+                    body = json.dumps({"method": method, "params": params or {}}) if method else None
+                    conn.request("POST" if method else "GET", path, body, {
+                        "Origin": f"http://127.0.0.1:{port}", "Content-Type": "application/json",
+                    })
+                    response = conn.getresponse()
+                    return response.status, json.loads(response.read())
+                finally:
+                    conn.close()
+
+            result = []
+            pending = threading.Thread(target=lambda: result.append(request("/api/call?profile=sample", "events.wait")))
+            pending.start()
+            try:
+                self.assertTrue(entered.wait(5))
+                status, meta = request("/api/meta?profile=legacy")
+                self.assertEqual(status, 200)
+                self.assertTrue(meta["readOnly"])
+                self.assertEqual(meta["profile"], "legacy")
+                self.assertNotIn("watch_prefix", meta)
+                self.assertEqual(request("/api/call?profile=legacy", "project.list")[0], 200)
+                self.assertEqual(request("/api/call?profile=legacy", "run.progress")[0], 403)
+                self.assertEqual(request("/api/call?profile=legacy", "worker.list")[0], 422)
+                self.assertEqual(request("/api/call?profile=legacy", "core.stop")[0], 422)
+                self.assertEqual(request("/api/call?profile=unknown", "project.update")[0], 404)
+                self.assertEqual(request("/api/call", "project.update")[0], 404)
+                self.assertEqual(legacy.calls, [("project.list", {})])
+                self.assertEqual(request("/api/call?profile=sample", "project.update", {"actor": ["forged"]})[0], 200)
+                self.assertEqual(sample.calls[-1][1]["actor"], ["trusted-owner"])
+            finally:
+                release.set()
+                pending.join(6)
+                server.shutdown()
+                thread.join()
+            self.assertEqual(result, [(200, {"result": {"cursor": 8, "events": [{"source": "sample"}]}})])
 
 
 class HTTPTests(unittest.TestCase):
