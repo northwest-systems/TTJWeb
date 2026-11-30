@@ -8,7 +8,7 @@ export const VIEWS = {
 };
 
 export const VIEW_META = {
-  timeline: { label: "タイムライン", title: "タイムライン", description: "実行と状態変更の履歴" },
+  timeline: { label: "タイムライン", title: "タイムライン", description: "Task・Ticket の状態と処理の履歴" },
   tree: { label: "ツリー", title: "ツリー", description: "Project → Task → Ticket → Job（ドラッグ移動・拡大縮小）" },
   kanban: { label: "カンバン", title: "カンバン", description: "作業状態ごとのTicketボード" },
   list: { label: "リスト", title: "リスト", description: "TaskとTicketの一覧" },
@@ -141,25 +141,22 @@ export const KANBAN_COLUMNS = [
 ];
 
 export const KIND_LABELS = {
-  project: "Project",
   task: "Task",
   ticket: "Ticket",
-  job: "Job",
-  run: "Run",
-  knowledge: "Knowledge",
-  record: "記録",
 };
 
 export const EVENT_LABELS = {
   "record.created": "作成",
   "record.updated": "更新",
   "record.deleted": "削除",
+  "record.imported": "取り込み",
   "status.changed": "状態変更",
-  "run.started": "Run開始",
-  "run.finished": "Run終了",
-  "run.progress_changed": "進捗報告",
+  "run.started": "実行開始",
+  "run.finished": "実行終了",
+  "run.wait_changed": "待機条件を更新",
+  "run.wait_resolved": "待機解除",
+  "evidence.accepted": "証拠を採用",
   "execution.stop_requested": "停止要求",
-  "knowledge.superseded": "Knowledgeの置換",
 };
 
 // Fixed uniform card dimensions for both Task and Ticket cards, plus doubled routing clearances.
@@ -848,215 +845,218 @@ export function formatEventTime(value, timeZone = "JST") {
   };
 }
 
+export function orderedTimelineEvents(snapshot) {
+  return [...(snapshot?.timeline || [])].sort((a, b) => {
+    const left = Date.parse(a.timestamp);
+    const right = Date.parse(b.timestamp);
+    return (Number.isFinite(left) && Number.isFinite(right) ? right - left : 0) || Number(b.id) - Number(a.id);
+  });
+}
+
+function timelineEventKind(event, index) {
+  return event.kind || event.to?.kind || event.from?.kind || index.get(event.target)?.kind
+    || ({ tsk: "task", tkt: "ticket", job: "job", run: "run" })[event.target?.split("-")[0]];
+}
+
+const REGISTRATION_EVENTS = new Set(["record.created", "record.imported"]);
+
+function timelineOperations(snapshot, index) {
+  const groups = new Map();
+  for (const event of orderedTimelineEvents(snapshot).reverse()) {
+    const kind = timelineEventKind(event, index);
+    if (!["task", "ticket", "job", "run"].includes(kind)) continue;
+    if (kind === "run" && ["record.created", "run.progress_changed"].includes(event.event)) continue;
+    const key = event.operation || Symbol();
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push({ ...event, kind });
+  }
+  return groups.values();
+}
+
+function indexHistoricalWork(index, operations) {
+  const liveIds = new Set(index.keys());
+  for (const events of operations) {
+    const createdTicketIds = new Set(events.filter(e =>
+      e.kind === "ticket" && REGISTRATION_EVENTS.has(e.event),
+    ).map(e => e.target));
+    const jobIds = new Set(events.filter(e => e.kind === "job").map(e => e.target));
+    for (const event of events) {
+      const id = event.target;
+      const info = index.get(id) || { kind: event.kind };
+      if (!liveIds.has(id)) {
+        const state = event.to || event.from;
+        info.row = {
+          ...info.row,
+          ...state,
+          record: { ...info.row?.record, ...event.from?.record, ...state?.record },
+        };
+      }
+      const rec = { ...event.from?.record, ...event.to?.record };
+      if (event.kind === "task") info.taskId = id;
+      if (event.kind === "ticket") {
+        info.ticketId = id;
+        info.taskId ||= rec.task_id || rec.task;
+      }
+      if (event.kind === "job") {
+        info.jobId = id;
+        info.ticketId ||= rec.ticket_id || rec.ticket;
+        if (!info.ticketId && createdTicketIds.size === 1 && REGISTRATION_EVENTS.has(event.event)) {
+          info.ticketId = createdTicketIds.values().next().value;
+        }
+      }
+      if (event.kind === "run") {
+        info.jobId ||= rec.job_id || rec.job;
+        if (!info.jobId && event.event === "run.started" && jobIds.size === 1) {
+          info.jobId = jobIds.values().next().value;
+        }
+      }
+      index.set(id, info);
+    }
+  }
+  return liveIds;
+}
+
+function timelineWorkEvents(events) {
+  const registrations = new Map();
+  for (const event of events) {
+    if (REGISTRATION_EVENTS.has(event.event)) registrations.set(event.target, event);
+  }
+  return events.filter(event => {
+    const registered = registrations.get(event.target);
+    if (!registered) return true;
+    if (REGISTRATION_EVENTS.has(event.event)) return event === registered;
+    // Core can save ordering metadata immediately after creating a Job.
+    return event.event !== "record.updated"
+      || JSON.stringify(event.from?.record) !== JSON.stringify(event.to?.record)
+      || JSON.stringify(event.from?.display) !== JSON.stringify(event.to?.display);
+  });
+}
+
 export function timelineRows(snapshot, { timeZone = "JST" } = {}) {
   const index = entityIndex(snapshot);
-  return [...(snapshot?.timeline || [])]
-    .sort((a, b) => {
-      const left = Date.parse(a.timestamp);
-      const right = Date.parse(b.timestamp);
-      return (Number.isFinite(left) && Number.isFinite(right) ? right - left : 0) || Number(b.id) - Number(a.id);
-    })
-    .map(event => {
+  const operations = [...timelineOperations(snapshot, index)];
+  const liveIds = indexHistoricalWork(index, operations);
+  const statuses = new Map();
+  for (const events of operations) {
+    for (const event of events) {
+      if ((event.kind === "task" || event.kind === "ticket") && !statuses.has(event.target)) {
+        statuses.set(event.target, event.from?.record?.status);
+      }
+    }
+  }
+  const rows = [];
+  for (const events of operations) {
+    for (const event of events) {
+      const status = event.to?.record?.status;
+      if (status && (event.kind === "task" || event.kind === "ticket")) {
+        statuses.set(event.target, status);
+      }
+    }
+    const work = new Map();
+    for (const event of timelineWorkEvents(events)) {
       const target = index.get(event.target);
-      const before = event.from?.record;
-      const after = event.to?.record;
-      const jobRef = index.get(after?.job || before?.job);
-      const owner = target || jobRef;
-      const kind = event.kind
-        || target?.kind
-        || (typeof event.event === "string" && event.event.startsWith("knowledge.") ? "knowledge" : null)
-        || (typeof event.target === "string" && event.target.startsWith("knw-") ? "knowledge" : null)
-        || "record";
-      const beforeStatus = before?.status;
-      const afterStatus = after?.status;
-      const transition = beforeStatus !== afterStatus && afterStatus
-        ? (beforeStatus ? `${STATUS_LABELS[beforeStatus] || beforeStatus} → ` : "") + (STATUS_LABELS[afterStatus] || afterStatus)
+      const jobId = target.jobId;
+      const job = index.get(jobId);
+      const ticketId = target.ticketId || job?.ticketId;
+      const ownerId = event.kind === "task" ? event.target : ticketId;
+      const owner = index.get(ownerId);
+      if (!owner || (owner.kind !== "task" && owner.kind !== "ticket")) continue;
+
+      let item = work.get(ownerId);
+      const ownerRecord = owner.row?.record;
+      if (!item) {
+        const status = statuses.has(ownerId) ? statuses.get(ownerId) : ownerRecord?.status;
+        item = {
+          kind: owner.kind,
+          target: ownerId,
+          taskId: owner.taskId,
+          ticketId,
+          title: recordTitle(ownerRecord) || ownerId,
+          status,
+          navigable: liveIds.has(ownerId),
+          workerId: ownerRecord?.worker_id,
+          actors: [],
+          actions: [],
+        };
+        work.set(ownerId, item);
+      }
+      const eventRecord = event.to?.record || event.from?.record;
+      if (event.target === ownerId) {
+        const title = recordTitle(eventRecord);
+        if (title) item.title = title;
+      }
+      const from = event.from?.record?.status;
+      const to = event.to?.record?.status;
+      const transition = from && to && from !== to
+        ? (STATUS_LABELS[from] || from) + " → " + (STATUS_LABELS[to] || to)
         : "";
-      const { dateLabel, timeLabel, zoneLabel, fullLabel } = formatEventTime(event.timestamp, timeZone);
-      return {
-        ...event,
-        owner,
-        kind,
-        kindLabel: KIND_LABELS[kind] || kind,
-        title: recordTitle(after) || after?.name || after?.content
-          || recordTitle(before) || before?.name || before?.content
-          || recordTitle(target?.row?.record) || target?.row?.record?.name || target?.row?.record?.content
-          || recordTitle(jobRef?.row?.record) || target?.jobTitle || target?.ticketTitle
-          || recordTitle(owner?.row?.record) || owner?.row?.record?.name || owner?.row?.record?.content
-          || event.target,
-        label: EVENT_LABELS[event.event] || event.event,
-        beforeStatus,
-        afterStatus,
-        transition,
-        actorLabel: Array.isArray(event.actor) ? event.actor.join(" · ") : "",
-        progress: event.to?.progress,
-        dateLabel,
-        timeLabel,
-        zoneLabel,
-        fullLabel,
-      };
-    });
+      const jobTitle = jobId
+        ? (event.kind === "job" && recordTitle(eventRecord)) || recordTitle(job?.row?.record) || jobId
+        : "";
+      const label = event.event === "status.changed" && transition
+        ? transition
+        : EVENT_LABELS[event.event] || event.event;
+      item.actions.push({
+        jobId,
+        jobTitle,
+        label,
+        result: jobId && event.to?.record?.result !== event.from?.record?.result
+          ? event.to?.record?.result
+          : null,
+        job: event.kind === "job" && (event.to?.display || event.from?.display)
+          ? { ...event.from, ...event.to, display: event.to?.display || event.from?.display }
+          : job?.row,
+      });
+      item.id = event.id;
+      item.timestamp = event.timestamp;
+      if (event.reason && !/^TTJWeb: [\w.]+$/.test(event.reason)) item.reason = event.reason;
+      item.actors.push(...(Array.isArray(event.actor) ? event.actor : event.actor ? [event.actor] : []));
+    }
+    rows.push(...[...work.values()].sort((a, b) => Number(a.id) - Number(b.id)));
+  }
+  return rows.reverse().map(item => ({ ...item, ...formatEventTime(item.timestamp, timeZone) }));
 }
 
 export function filterTimelineRows(events, snapshot, filters = {}, customIcons = filters?.customIcons || {}) {
-  const list = Array.isArray(events) ? events : [];
   const f = normalizeFilters(filters);
-  if (!hasActiveFilters(f)) {
-    return list;
-  }
-
   const workVisible = f.workOnly ? visibleWork(snapshot, { workOnly: true }) : null;
-  const statusSet = new Set(f.statuses);
-  const iconKeySet = new Set(f.iconKeys);
-  const q = f.query.toLowerCase();
-
-  const taskById = new Map();
-  const ticketById = new Map();
-  const jobById = new Map();
-  const runById = new Map();
-
-  for (const entry of snapshot?.tasks ?? []) {
-    const taskId = entry.task.record.id;
-    taskById.set(taskId, entry.task);
-    for (const item of entry.tickets ?? []) {
-      const ticketId = item.ticket.record.id;
-      const jobs = item.jobs ?? [];
-      ticketById.set(ticketId, { taskId, ticket: item.ticket, jobs });
-      for (const job of jobs) {
-        const jobId = job.record.id;
-        jobById.set(jobId, { taskId, ticketId, ticket: item.ticket, job });
-        for (const run of job.record.runs ?? []) {
-          if (run?.id) {
-            runById.set(run.id, { taskId, ticketId, jobId, ticket: item.ticket, job });
-          }
-        }
-      }
-    }
-  }
-
-  const jobMatchesIcons = job => {
-    if (!job) return false;
-    const resolved = jobIcon(job, customIcons);
-    if (iconKeySet.has(resolved)) return true;
-    const rawKey = job?.display?.icon ?? job?.record?.display?.icon;
-    return typeof rawKey === "string" && rawKey !== "id.copy" && iconKeySet.has(rawKey.trim());
+  const jobsByTicket = f.iconKeys.length
+    ? new Map(workRows(snapshot).filter(item => item.ticketId).map(item => [item.ticketId, item.jobs]))
+    : null;
+  const matchesIcon = job => {
+    const raw = job?.display?.icon ?? job?.record?.display?.icon;
+    return job && (f.iconKeys.includes(jobIcon(job, customIcons))
+      || (typeof raw === "string" && raw !== "id.copy" && f.iconKeys.includes(raw.trim())));
   };
+  const query = f.query.toLowerCase();
 
-  return list.filter(event => {
-    const targetId = event.target;
-    const owner = event.owner;
-    const runInfo = runById.get(targetId) || null;
-    const jobId = owner?.jobId
-      || runInfo?.jobId
-      || (jobById.has(targetId) ? targetId : null)
-      || event.to?.record?.job
-      || event.from?.record?.job
-      || null;
-    const jobInfo = jobId ? jobById.get(jobId) : null;
-    const ticketId = owner?.ticketId
-      || jobInfo?.ticketId
-      || runInfo?.ticketId
-      || (ticketById.has(targetId) ? targetId : null)
-      || event.to?.record?.ticket_id
-      || event.from?.record?.ticket_id
-      || null;
-    const ticketInfo = ticketId ? ticketById.get(ticketId) : null;
-    const taskId = owner?.taskId
-      || ticketInfo?.taskId
-      || jobInfo?.taskId
-      || (taskById.has(targetId) ? targetId : null)
-      || event.to?.record?.task_id
-      || event.from?.record?.task_id
-      || null;
-    const taskRow = taskId ? taskById.get(taskId) : null;
-
-    if (workVisible) {
-      if (ticketId) {
-        if (!workVisible.has(ticketId)) return false;
-      } else if (taskId) {
-        if (!workVisible.has(taskId)) return false;
-      } else {
-        return false;
-      }
+  return events.filter(item => {
+    if (workVisible && !workVisible.has(item.target)) return false;
+    if (f.statuses.length && !f.statuses.includes(item.status)) return false;
+    if (f.workerId && item.workerId !== f.workerId && !item.actors.includes(f.workerId)) return false;
+    if (jobsByTicket) {
+      const jobActions = item.actions.filter(action => action.jobId);
+      const jobs = jobActions.length ? jobActions.map(action => action.job) : jobsByTicket.get(item.ticketId) || [];
+      if (!jobs.some(matchesIcon)) return false;
     }
-
-    if (statusSet.size) {
-      const eventStatus = event.afterStatus
-        || event.to?.record?.status
-        || owner?.row?.record?.status
-        || jobInfo?.job?.record?.status
-        || ticketInfo?.ticket?.record?.status
-        || taskRow?.record?.status
-        || null;
-      if (!eventStatus || !statusSet.has(eventStatus)) return false;
-    }
-
-    if (f.workerId) {
-      const ticketWorkerId = ticketInfo?.ticket?.record?.worker_id
-        || event.to?.record?.worker_id
-        || event.from?.record?.worker_id
-        || null;
-      const actorMatch = Array.isArray(event.actor)
-        ? event.actor.includes(f.workerId)
-        : event.actor === f.workerId;
-      if (ticketWorkerId !== f.workerId && !actorMatch) return false;
-    }
-
-    if (iconKeySet.size) {
-      const isJobOrRun = Boolean(jobInfo) || event.kind === "job" || event.kind === "run";
-      if (isJobOrRun) {
-        const matched = jobMatchesIcons(jobInfo?.job)
-          || jobMatchesIcons(event.to)
-          || jobMatchesIcons(event.from);
-        if (!matched) return false;
-      } else if (ticketInfo) {
-        if (!(ticketInfo.jobs ?? []).some(jobMatchesIcons)) return false;
-      } else {
-        return false;
-      }
-    }
-
-    if (q) {
-      const haystacks = [
-        event.title,
-        event.kind,
-        event.kindLabel,
-        event.event,
-        event.label,
-        event.actorLabel,
-        ...(Array.isArray(event.actor) ? event.actor : typeof event.actor === "string" ? [event.actor] : []),
-        event.reason,
-        event.progress?.message,
-        event.target,
-        event.transition,
-        event.to?.record?.content,
-        event.to?.record?.basis,
-        event.from?.record?.content,
-      ];
-      if (!haystacks.some(val => typeof val === "string" && val.toLowerCase().includes(q))) {
-        return false;
-      }
-    }
-
-    return true;
+    if (!query) return true;
+    return [
+      item.title, item.target, KIND_LABELS[item.kind], STATUS_LABELS[item.status], item.reason,
+      ...item.actors, ...item.actions.flatMap(action => [action.jobTitle, action.jobId, action.label, action.result]),
+    ].some(value => typeof value === "string" && value.toLowerCase().includes(query));
   });
 }
 
 function latestTicketProgress(snapshot) {
   const progressByTicket = new Map();
-  const events = timelineRows(snapshot);
-  for (const event of events) {
+  const index = entityIndex(snapshot);
+  for (const event of orderedTimelineEvents(snapshot)) {
     if (event.event !== "run.progress_changed") continue;
-    const ticketId = event.owner?.ticketId;
+    const jobId = event.to?.record?.job || event.from?.record?.job;
+    const ticketId = index.get(event.target)?.ticketId || index.get(jobId)?.ticketId;
     if (!ticketId || progressByTicket.has(ticketId)) continue;
-    const hasProgress = Boolean(
-      event.progress
-      && (
-        (event.progress.percent !== undefined && event.progress.percent !== null)
-        || Boolean(event.progress.message)
-      ),
-    );
-    progressByTicket.set(ticketId, hasProgress ? event.progress : null);
+    const progress = event.to?.progress;
+    progressByTicket.set(ticketId, progress && (progress.percent != null || progress.message) ? progress : null);
   }
   return progressByTicket;
 }

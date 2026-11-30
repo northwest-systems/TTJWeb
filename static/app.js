@@ -4,6 +4,7 @@ import {
   normalizeTreeDirection,
   WORK_STATUSES,
   STATUS_LABELS,
+  KIND_LABELS,
   KNOWLEDGE_STATUS_LABELS,
   TIME_ZONES,
   DEFAULT_ICONS,
@@ -31,6 +32,7 @@ import {
   routeUrl,
   recordTitle,
   workRows,
+  orderedTimelineEvents,
   timelineRows,
   filterTimelineRows,
   kanbanColumns,
@@ -189,7 +191,6 @@ const panelState = {
   mode: null, // "settings" | "knowledge" | "knowledge-detail" | "people"
   knowledgeId: null,
   knowledgeLoading: false,
-  knowledgeFallback: null,
 };
 
 let filterPopoverOpen = false;
@@ -1035,7 +1036,6 @@ async function selectProject(id, selection = null, historyMode = "push") {
     if (panelState.open && (panelState.mode === "knowledge" || panelState.mode === "knowledge-detail")) {
       panelState.mode = "knowledge";
       panelState.knowledgeId = null;
-      panelState.knowledgeFallback = null;
       panelState.knowledgeLoading = false;
     }
   }
@@ -2125,7 +2125,7 @@ function renderTimeline() {
 
   const scroll = node("div", "timeline-scroll");
   if (!allEvents.length) {
-    scroll.append(node("p", "empty-overview", "実行・状態変更の履歴はまだありません。"));
+    scroll.append(node("p", "empty-overview", "Task・Ticket の履歴はまだありません。"));
     $("view-content").replaceChildren(scroll);
     return;
   }
@@ -2149,8 +2149,7 @@ function renderTimeline() {
       currentDate = event.dateLabel;
       scroll.append(node("p", "timeline-date", currentDate));
     }
-    const isKnowledge = event.kind === "knowledge" && Boolean(event.target);
-    const navigable = Boolean(event.owner?.taskId) || isKnowledge;
+    const navigable = event.navigable;
     const rowEl = node("div", "timeline-row" + (navigable ? " clickable" : ""));
     if (navigable) {
       rowEl.setAttribute("role", "button");
@@ -2159,49 +2158,36 @@ function renderTimeline() {
     if (event.target) rowEl.dataset.target = event.target;
     if (event.kind) rowEl.dataset.kind = event.kind;
 
-    const badgeStatus = event.afterStatus || (event.event === "run.started" ? "doing" : event.event === "run.finished" ? "completed" : "");
-    const leftBadge = badgeStatus
-      ? statusBadge(badgeStatus)
-      : node("span", "status-badge" + (event.event === "run.progress_changed" ? " progress" : ""), event.label);
-    if (leftBadge.textContent) leftBadge.title = leftBadge.textContent;
-
     const main = node("div", "timeline-row-main");
     const top = node("div", "timeline-row-top");
     const titleEl = node("span", "timeline-row-title", event.title);
-    titleEl.title = event.title || "";
-    top.append(node("span", "timeline-kind", event.kindLabel), titleEl);
+    titleEl.title = `${event.title} · ${event.target}`;
+    top.append(node("span", "timeline-kind", KIND_LABELS[event.kind]), titleEl);
+    if (event.status) top.append(statusBadge(event.status));
 
-    const progressSummary = event.progress && ((event.progress.percent !== undefined && event.progress.percent !== null) || event.progress.message)
-      ? `${event.progress.percent !== undefined && event.progress.percent !== null ? event.progress.percent + "% " : ""}${event.progress.message || ""}`.trim()
-      : event.event === "run.progress_changed" && event.from?.progress
-        ? "進捗をクリア"
-        : "";
-
-    const metaParts = [
-      event.fullLabel || `${event.dateLabel} ${event.timeLabel}`,
-      event.label,
-      event.transition,
-      event.actorLabel,
-      progressSummary,
-      event.reason,
-    ].filter(Boolean);
-
-    const metaText = metaParts.join(" · ");
-    const metaEl = node("div", "timeline-row-meta", metaText);
-    metaEl.title = metaText;
-    main.append(top, metaEl);
-    rowEl.append(leftBadge, main);
+    const actions = node("ul", "timeline-actions");
+    for (const action of event.actions) {
+      const entry = node("li");
+      if (action.jobTitle) {
+        entry.append(node("strong", "", action.jobTitle), document.createTextNode(" · "));
+      }
+      entry.append(document.createTextNode(action.label));
+      if (action.result) entry.append(document.createTextNode(` · ${action.result}`));
+      actions.append(entry);
+    }
+    const time = node("time", "timeline-time", event.timeLabel);
+    if (event.timestamp) time.dateTime = event.timestamp;
+    time.title = event.fullLabel;
+    main.append(top, actions);
+    if (event.reason) main.append(node("div", "timeline-row-meta", event.reason));
+    rowEl.append(time, main);
     if (navigable) {
       rowEl.append(node("span", "row-chevron", "›"));
       const activate = () => {
-        if (isKnowledge) {
-          openKnowledgeDetail(event.target, { fallbackEvent: event, historyMode: "push" });
-        } else if (event.owner.jobId && event.owner.ticketId) {
-          openJobDetail(event.owner.taskId, event.owner.ticketId, event.owner.jobId);
-        } else if (event.owner.ticketId) {
-          openTicketDetail(event.owner.taskId, event.owner.ticketId);
+        if (event.ticketId) {
+          openTicketDetail(event.taskId, event.ticketId);
         } else {
-          openTaskDetail(event.owner.taskId);
+          openTaskDetail(event.taskId);
         }
       };
       rowEl.addEventListener("click", activate);
@@ -2843,7 +2829,6 @@ function openPanelModal(mode, extra = {}) {
   panelState.mode = mode;
   panelState.knowledgeId = extra.knowledgeId || null;
   panelState.knowledgeLoading = Boolean(extra.knowledgeLoading);
-  panelState.knowledgeFallback = extra.fallbackEvent || null;
   setPanelError(null);
   syncUrl(historyMode);
   renderPanelModal();
@@ -2857,7 +2842,6 @@ function closePanelModal({ sync = true, historyMode = "push" } = {}) {
   panelState.mode = null;
   panelState.knowledgeId = null;
   panelState.knowledgeLoading = false;
-  panelState.knowledgeFallback = null;
   setPanelError(null);
   const dlg = $("panel-modal");
   if (dlg.open) dlg.close();
@@ -2866,7 +2850,7 @@ function closePanelModal({ sync = true, historyMode = "push" } = {}) {
 
 function findTimelineKnowledgeFallback(knowledgeId) {
   if (!knowledgeId || !state.snapshot?.timeline?.length) return null;
-  const rows = timelineRows(state.snapshot, { timeZone: state.timeZone });
+  const rows = orderedTimelineEvents(state.snapshot);
   for (const ev of rows) {
     if (ev.target !== knowledgeId) continue;
     const rec = ev.to?.record || ev.from?.record;
@@ -2886,20 +2870,10 @@ function resolveKnowledgeEntry(knowledgeId) {
   const inSnapshot = (state.snapshot?.knowledge || []).find(k => k.record.id === knowledgeId);
   if (inSnapshot) return inSnapshot;
   if (state.knowledgeCache.has(knowledgeId)) return state.knowledgeCache.get(knowledgeId);
-  if (panelState.knowledgeFallback && panelState.knowledgeFallback.target === knowledgeId) {
-    const rec = panelState.knowledgeFallback.to?.record || panelState.knowledgeFallback.from?.record;
-    if (rec) {
-      return {
-        record: { id: knowledgeId, ...rec },
-        revision: panelState.knowledgeFallback.to?.revision ?? panelState.knowledgeFallback.from?.revision ?? null,
-        fromTimelineFallback: true,
-      };
-    }
-  }
   return findTimelineKnowledgeFallback(knowledgeId);
 }
 
-async function fetchKnowledgeDetail(knowledgeId, fallbackEvent = null) {
+async function fetchKnowledgeDetail(knowledgeId) {
   if (!knowledgeId) return null;
   const epoch = generation;
   let entry = null;
@@ -2915,15 +2889,6 @@ async function fetchKnowledgeDetail(knowledgeId, fallbackEvent = null) {
   if (epoch !== generation) return null;
   if (entry?.record) {
     state.knowledgeCache.set(knowledgeId, entry);
-  } else if (fallbackEvent) {
-    const rec = fallbackEvent.to?.record || fallbackEvent.from?.record;
-    if (rec) {
-      state.knowledgeCache.set(knowledgeId, {
-        record: { id: knowledgeId, ...rec },
-        revision: fallbackEvent.to?.revision ?? fallbackEvent.from?.revision ?? null,
-        fromTimelineFallback: true,
-      });
-    }
   }
   if (panelState.open && panelState.mode === "knowledge-detail" && panelState.knowledgeId === knowledgeId) {
     panelState.knowledgeLoading = false;
@@ -2932,17 +2897,16 @@ async function fetchKnowledgeDetail(knowledgeId, fallbackEvent = null) {
   return entry;
 }
 
-function openKnowledgeDetail(knowledgeId, { fallbackEvent = null, historyMode = "push" } = {}) {
+function openKnowledgeDetail(knowledgeId, { historyMode = "push" } = {}) {
   const inSnapshot = (state.snapshot?.knowledge || []).some(k => k.record.id === knowledgeId);
   const needsFetch = Boolean(knowledgeId) && !inSnapshot;
   openPanelModal("knowledge-detail", {
     knowledgeId,
-    fallbackEvent,
     knowledgeLoading: needsFetch && !state.knowledgeCache.has(knowledgeId),
     historyMode,
   });
   if (needsFetch) {
-    fetchKnowledgeDetail(knowledgeId, fallbackEvent).catch(() => {
+    fetchKnowledgeDetail(knowledgeId).catch(() => {
       if (panelState.open && panelState.mode === "knowledge-detail" && panelState.knowledgeId === knowledgeId) {
         panelState.knowledgeLoading = false;
         renderPanelModal();
@@ -4730,7 +4694,6 @@ $("panel-modal").addEventListener("close", () => {
   panelState.mode = null;
   panelState.knowledgeId = null;
   panelState.knowledgeLoading = false;
-  panelState.knowledgeFallback = null;
   setPanelError(null);
   restoreToastHost();
   if (wasOpen) syncUrl("push");
