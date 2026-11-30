@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+"""Open, serve or update the local TTJWeb instance."""
+
+import sys
+from pathlib import Path
+
+from release_update import main
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:], Path(__file__)))

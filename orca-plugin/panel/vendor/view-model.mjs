@@ -1,3 +1,5 @@
+export const recordTitle = record => record?.title ?? record?.objective ?? "";
+
 export const VIEWS = {
   timeline: "タイムライン",
   tree: "ツリー",
@@ -6,7 +8,7 @@ export const VIEWS = {
 };
 
 export const VIEW_META = {
-  timeline: { label: "タイムライン", title: "タイムライン", description: "実行と状態変更の履歴" },
+  timeline: { label: "タイムライン", title: "タイムライン", description: "Task・Ticket の作成と削除、Task・Ticket・Job の状態変更" },
   tree: { label: "ツリー", title: "ツリー", description: "Project → Task → Ticket → Job（ドラッグ移動・拡大縮小）" },
   kanban: { label: "カンバン", title: "カンバン", description: "作業状態ごとのTicketボード" },
   list: { label: "リスト", title: "リスト", description: "TaskとTicketの一覧" },
@@ -137,28 +139,6 @@ export const KANBAN_COLUMNS = [
   { key: "completed", label: "完了", statuses: ["completed"] },
   { key: "canceled", label: "中止", statuses: ["canceled"], collapsible: true },
 ];
-
-export const KIND_LABELS = {
-  project: "Project",
-  task: "Task",
-  ticket: "Ticket",
-  job: "Job",
-  run: "Run",
-  knowledge: "Knowledge",
-  record: "記録",
-};
-
-export const EVENT_LABELS = {
-  "record.created": "作成",
-  "record.updated": "更新",
-  "record.deleted": "削除",
-  "status.changed": "状態変更",
-  "run.started": "Run開始",
-  "run.finished": "Run終了",
-  "run.progress_changed": "進捗報告",
-  "execution.stop_requested": "停止要求",
-  "knowledge.superseded": "Knowledgeの置換",
-};
 
 // Fixed uniform card dimensions for both Task and Ticket cards, plus doubled routing clearances.
 // Horizontal arrows exit/enter at vertical center (cardHeight / 2 = 54px);
@@ -569,13 +549,12 @@ export function hasActiveFilters(filters = {}) {
   return activeFilterCount(filters) > 0;
 }
 
-function matchesSearch(record, display, q) {
+function matchesSearch(record, q) {
   if (!q) return true;
   const haystacks = [
     record?.id,
-    record?.objective,
+    recordTitle(record),
     record?.name,
-    display?.summary,
   ];
   return haystacks.some(val => typeof val === "string" && val.toLowerCase().includes(q));
 }
@@ -612,8 +591,8 @@ export function filterWork(snapshot, filters = {}, customIcons = filters?.custom
         if (!iconMatch) continue;
       }
       if (q) {
-        const ticketMatch = matchesSearch(ticket.record, ticket.display, q);
-        const jobMatch = (item.jobs ?? []).some(job => matchesSearch(job.record, job.display, q));
+        const ticketMatch = matchesSearch(ticket.record, q);
+        const jobMatch = (item.jobs ?? []).some(job => matchesSearch(job.record, q));
         if (!ticketMatch && !jobMatch) continue;
       }
       visible.add(ticketId);
@@ -623,7 +602,7 @@ export function filterWork(snapshot, filters = {}, customIcons = filters?.custom
 
     if (!hasMatchedTicket && !f.workerId && !iconKeySet.size && base.has(taskId)) {
       const statusOk = !statusSet.size || statusSet.has(entry.task.record.status);
-      const queryOk = !q || matchesSearch(entry.task.record, entry.task.display, q);
+      const queryOk = !q || matchesSearch(entry.task.record, q);
       if (statusOk && queryOk) {
         visible.add(taskId);
       }
@@ -782,7 +761,7 @@ export function entityIndex(snapshot) {
         kind: "job",
         row: job,
         jobId: job.record.id,
-        ticketTitle: item.row.record.objective,
+        ticketTitle: recordTitle(item.row.record),
       });
       for (const run of job.record.runs || []) {
         index.set(run.id, {
@@ -790,8 +769,8 @@ export function entityIndex(snapshot) {
           kind: "run",
           row: { record: run },
           jobId: job.record.id,
-          jobTitle: job.record.objective,
-          ticketTitle: item.row.record.objective,
+          jobTitle: recordTitle(job.record),
+          ticketTitle: recordTitle(item.row.record),
         });
       }
     }
@@ -807,29 +786,19 @@ export function entityIndex(snapshot) {
 
 export function formatTimestamp(value, timeZone = "JST") {
   if (value === undefined || value === null || value === "") return "";
-  const parsed = Date.parse(value);
-  if (!Number.isFinite(parsed)) return String(value);
-  const zone = Object.hasOwn(TIME_ZONES, timeZone) ? timeZone : "JST";
-  const offset = zone === "local" ? -new Date(parsed).getTimezoneOffset() : zone === "UTC" ? 0 : 540;
-  const date = new Date(parsed + offset * 60000);
-  if (!Number.isFinite(date.getTime())) return String(value);
-  const pad = number => String(number).padStart(2, "0");
-  const abs = Math.abs(offset);
-  const zoneLabel = zone === "local"
-    ? `UTC${offset < 0 ? "-" : "+"}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`
-    : zone;
-  return `${date.toISOString().slice(0, 19).replace("T", " ")} ${zoneLabel}`;
+  return formatEventTime(value, timeZone).fullLabel;
 }
 
 export function formatEventTime(value, timeZone = "JST") {
   if (!value) return { dateLabel: "日時不明", timeLabel: "--:--", fullLabel: "日時不明", zoneLabel: "" };
   const parsed = Date.parse(value);
-  if (!Number.isFinite(parsed)) {
-    return { dateLabel: String(value), timeLabel: "--:--", fullLabel: String(value), zoneLabel: "" };
-  }
   const zone = Object.hasOwn(TIME_ZONES, timeZone) ? timeZone : "JST";
   const offset = zone === "local" ? -new Date(parsed).getTimezoneOffset() : zone === "UTC" ? 0 : 540;
   const date = new Date(parsed + offset * 60000);
+  if (!Number.isFinite(date.getTime())) {
+    const label = String(value).replace(/(\d{2}:\d{2}:\d{2})[.,]\d+/, "$1");
+    return { dateLabel: label, timeLabel: "--:--", fullLabel: label, zoneLabel: "" };
+  }
   const iso = date.toISOString();
   const pad = number => String(number).padStart(2, "0");
   const abs = Math.abs(offset);
@@ -846,215 +815,127 @@ export function formatEventTime(value, timeZone = "JST") {
   };
 }
 
-export function timelineRows(snapshot, { timeZone = "JST" } = {}) {
-  const index = entityIndex(snapshot);
-  return [...(snapshot?.timeline || [])]
-    .sort((a, b) => {
-      const left = Date.parse(a.timestamp);
-      const right = Date.parse(b.timestamp);
-      return (Number.isFinite(left) && Number.isFinite(right) ? right - left : 0) || Number(b.id) - Number(a.id);
-    })
-    .map(event => {
-      const target = index.get(event.target);
-      const before = event.from?.record;
-      const after = event.to?.record;
-      const jobRef = index.get(after?.job || before?.job);
-      const owner = target || jobRef;
-      const kind = event.kind
-        || target?.kind
-        || (typeof event.event === "string" && event.event.startsWith("knowledge.") ? "knowledge" : null)
-        || (typeof event.target === "string" && event.target.startsWith("knw-") ? "knowledge" : null)
-        || "record";
-      const beforeStatus = before?.status;
-      const afterStatus = after?.status;
-      const transition = beforeStatus !== afterStatus && afterStatus
-        ? (beforeStatus ? `${STATUS_LABELS[beforeStatus] || beforeStatus} → ` : "") + (STATUS_LABELS[afterStatus] || afterStatus)
-        : "";
-      const { dateLabel, timeLabel, zoneLabel, fullLabel } = formatEventTime(event.timestamp, timeZone);
-      return {
-        ...event,
-        owner,
-        kind,
-        kindLabel: KIND_LABELS[kind] || kind,
-        title: after?.objective || after?.name || after?.content
-          || before?.objective || before?.name || before?.content
-          || target?.row?.record?.objective || target?.row?.record?.name || target?.row?.record?.content
-          || jobRef?.row?.record?.objective || target?.jobTitle || target?.ticketTitle
-          || owner?.row?.record?.objective || owner?.row?.record?.name || owner?.row?.record?.content
-          || event.target,
-        label: EVENT_LABELS[event.event] || event.event,
-        beforeStatus,
-        afterStatus,
-        transition,
-        actorLabel: Array.isArray(event.actor) ? event.actor.join(" · ") : "",
-        progress: event.to?.progress,
-        dateLabel,
-        timeLabel,
-        zoneLabel,
-        fullLabel,
-      };
-    });
+export function orderedTimelineEvents(snapshot) {
+  return [...(snapshot?.timeline || [])].sort((a, b) => {
+    const left = Date.parse(a.timestamp);
+    const right = Date.parse(b.timestamp);
+    return (Number.isFinite(left) && Number.isFinite(right) ? right - left : 0) || Number(b.id) - Number(a.id);
+  });
 }
 
-export function filterTimelineRows(events, snapshot, filters = {}, customIcons = filters?.customIcons || {}) {
-  const list = Array.isArray(events) ? events : [];
+const TIMELINE_ACTIONS = {
+  "record.created": "作成",
+  "record.deleted": "削除",
+  "status.changed": "状態変更",
+};
+
+export function timelineRows(snapshot, { timeZone = "JST" } = {}) {
+  const work = new Map();
+  const owners = new Map();
+  for (const item of workRows(snapshot)) {
+    work.set(item.row.record.id, item);
+    for (const job of item.jobs) owners.set(job.record.id, { ticket: item, job });
+  }
+
+  const events = orderedTimelineEvents(snapshot);
+  const rows = new Map();
+  const operations = new Map();
+  for (const event of events) {
+    if (!Object.hasOwn(TIMELINE_ACTIONS, event.event)) continue;
+    const before = event.from?.record?.status;
+    const status = event.to?.record?.status;
+    const changed = event.event === "status.changed";
+    if (changed && (before === status || !WORK_STATUSES.includes(before) || !WORK_STATUSES.includes(status))) continue;
+
+    const item = work.get(event.target);
+    const kind = event.kind || item?.kind || event.to?.kind || event.from?.kind
+      || ({ tsk: "task", tkt: "ticket" })[event.target?.split("-")[0]];
+    if (kind === "task" || kind === "ticket") {
+      const record = (event.event === "record.deleted" ? event.from?.record : event.to?.record)
+        || event.to?.record || event.from?.record || item?.row?.record;
+      const caption = kind === "task" ? "Task" : "Ticket";
+      rows.set(event, {
+        targetId: event.target,
+        ticketId: kind === "ticket" ? event.target : null,
+        taskId: kind === "task" ? event.target : item?.taskId || record?.task_id || record?.task,
+        title: recordTitle(record) || recordTitle(item?.row?.record) || event.target,
+        activity: `${caption} の${TIMELINE_ACTIONS[event.event]}`,
+        status: record?.status,
+        workerId: record?.worker_id || item?.row?.record?.worker_id,
+        navigable: Boolean(item),
+      });
+      continue;
+    }
+
+    const owner = owners.get(event.target);
+    if (!changed || !owner) continue;
+    const key = event.operation || Symbol();
+    if (!operations.has(key)) operations.set(key, []);
+    operations.get(key).push({ event, ...owner, before, status });
+  }
+
+  const previousStatuses = new Map();
+  for (const changes of operations.values()) {
+    // Roll back all the changes in one operation before identifying its current Jobs.
+    for (const change of changes) previousStatuses.set(change.job.record.id, change.before);
+    for (const { ticket, job, event, status } of changes) {
+      const current = ticket.jobs.find(({ record }) => {
+        const previous = previousStatuses.get(record.id) || record.status;
+        return previous !== "completed" && previous !== "canceled";
+      });
+      if (current?.record.id !== job.record.id) continue;
+      rows.set(event, {
+        targetId: ticket.ticketId,
+        ticketId: ticket.ticketId,
+        taskId: ticket.taskId,
+        title: recordTitle(ticket.row.record) || ticket.ticketId,
+        job,
+        jobTitle: recordTitle(job.record) || job.record.id,
+        status,
+        workerId: ticket.row.record.worker_id,
+        navigable: true,
+      });
+    }
+  }
+  return events.filter(event => rows.has(event)).map(event => ({
+    ...rows.get(event),
+    id: event.id,
+    actor: event.actor,
+    ...formatEventTime(event.timestamp, timeZone),
+  }));
+}
+
+export function filterTimelineRows(rows, snapshot, filters = {}, customIcons = filters?.customIcons || {}) {
   const f = normalizeFilters(filters);
-  if (!hasActiveFilters(f)) {
-    return list;
-  }
-
   const workVisible = f.workOnly ? visibleWork(snapshot, { workOnly: true }) : null;
-  const statusSet = new Set(f.statuses);
-  const iconKeySet = new Set(f.iconKeys);
-  const q = f.query.toLowerCase();
-
-  const taskById = new Map();
-  const ticketById = new Map();
-  const jobById = new Map();
-  const runById = new Map();
-
-  for (const entry of snapshot?.tasks ?? []) {
-    const taskId = entry.task.record.id;
-    taskById.set(taskId, entry.task);
-    for (const item of entry.tickets ?? []) {
-      const ticketId = item.ticket.record.id;
-      const jobs = item.jobs ?? [];
-      ticketById.set(ticketId, { taskId, ticket: item.ticket, jobs });
-      for (const job of jobs) {
-        const jobId = job.record.id;
-        jobById.set(jobId, { taskId, ticketId, ticket: item.ticket, job });
-        for (const run of job.record.runs ?? []) {
-          if (run?.id) {
-            runById.set(run.id, { taskId, ticketId, jobId, ticket: item.ticket, job });
-          }
-        }
-      }
+  const query = f.query.toLowerCase();
+  return rows.filter(item => {
+    if (workVisible && !workVisible.has(item.targetId)) return false;
+    if (f.statuses.length && !f.statuses.includes(item.status)) return false;
+    const actors = Array.isArray(item.actor) ? item.actor : [item.actor];
+    if (f.workerId && item.workerId !== f.workerId && !actors.includes(f.workerId)) return false;
+    if (f.iconKeys.length) {
+      if (!item.job) return false;
+      const raw = item.job.display?.icon ?? item.job.record.display?.icon;
+      if (!f.iconKeys.includes(jobIcon(item.job, customIcons))
+        && !(typeof raw === "string" && raw !== "id.copy" && f.iconKeys.includes(raw.trim()))) return false;
     }
-  }
-
-  const jobMatchesIcons = job => {
-    if (!job) return false;
-    const resolved = jobIcon(job, customIcons);
-    if (iconKeySet.has(resolved)) return true;
-    const rawKey = job?.display?.icon ?? job?.record?.display?.icon;
-    return typeof rawKey === "string" && rawKey !== "id.copy" && iconKeySet.has(rawKey.trim());
-  };
-
-  return list.filter(event => {
-    const targetId = event.target;
-    const owner = event.owner;
-    const runInfo = runById.get(targetId) || null;
-    const jobId = owner?.jobId
-      || runInfo?.jobId
-      || (jobById.has(targetId) ? targetId : null)
-      || event.to?.record?.job
-      || event.from?.record?.job
-      || null;
-    const jobInfo = jobId ? jobById.get(jobId) : null;
-    const ticketId = owner?.ticketId
-      || jobInfo?.ticketId
-      || runInfo?.ticketId
-      || (ticketById.has(targetId) ? targetId : null)
-      || event.to?.record?.ticket_id
-      || event.from?.record?.ticket_id
-      || null;
-    const ticketInfo = ticketId ? ticketById.get(ticketId) : null;
-    const taskId = owner?.taskId
-      || ticketInfo?.taskId
-      || jobInfo?.taskId
-      || (taskById.has(targetId) ? targetId : null)
-      || event.to?.record?.task_id
-      || event.from?.record?.task_id
-      || null;
-    const taskRow = taskId ? taskById.get(taskId) : null;
-
-    if (workVisible) {
-      if (ticketId) {
-        if (!workVisible.has(ticketId)) return false;
-      } else if (taskId) {
-        if (!workVisible.has(taskId)) return false;
-      } else {
-        return false;
-      }
-    }
-
-    if (statusSet.size) {
-      const eventStatus = event.afterStatus
-        || event.to?.record?.status
-        || owner?.row?.record?.status
-        || jobInfo?.job?.record?.status
-        || ticketInfo?.ticket?.record?.status
-        || taskRow?.record?.status
-        || null;
-      if (!eventStatus || !statusSet.has(eventStatus)) return false;
-    }
-
-    if (f.workerId) {
-      const ticketWorkerId = ticketInfo?.ticket?.record?.worker_id
-        || event.to?.record?.worker_id
-        || event.from?.record?.worker_id
-        || null;
-      const actorMatch = Array.isArray(event.actor)
-        ? event.actor.includes(f.workerId)
-        : event.actor === f.workerId;
-      if (ticketWorkerId !== f.workerId && !actorMatch) return false;
-    }
-
-    if (iconKeySet.size) {
-      const isJobOrRun = Boolean(jobInfo) || event.kind === "job" || event.kind === "run";
-      if (isJobOrRun) {
-        const matched = jobMatchesIcons(jobInfo?.job)
-          || jobMatchesIcons(event.to)
-          || jobMatchesIcons(event.from);
-        if (!matched) return false;
-      } else if (ticketInfo) {
-        if (!(ticketInfo.jobs ?? []).some(jobMatchesIcons)) return false;
-      } else {
-        return false;
-      }
-    }
-
-    if (q) {
-      const haystacks = [
-        event.title,
-        event.kind,
-        event.kindLabel,
-        event.event,
-        event.label,
-        event.actorLabel,
-        ...(Array.isArray(event.actor) ? event.actor : typeof event.actor === "string" ? [event.actor] : []),
-        event.reason,
-        event.progress?.message,
-        event.target,
-        event.transition,
-        event.to?.record?.content,
-        event.to?.record?.basis,
-        event.from?.record?.content,
-      ];
-      if (!haystacks.some(val => typeof val === "string" && val.toLowerCase().includes(q))) {
-        return false;
-      }
-    }
-
-    return true;
+    if (!query) return true;
+    return [item.title, item.targetId, item.activity, item.jobTitle, item.job?.record.id, STATUS_LABELS[item.status]]
+      .some(value => typeof value === "string" && value.toLowerCase().includes(query));
   });
 }
 
 function latestTicketProgress(snapshot) {
   const progressByTicket = new Map();
-  const events = timelineRows(snapshot);
-  for (const event of events) {
+  const index = entityIndex(snapshot);
+  for (const event of orderedTimelineEvents(snapshot)) {
     if (event.event !== "run.progress_changed") continue;
-    const ticketId = event.owner?.ticketId;
+    const jobId = event.to?.record?.job || event.from?.record?.job;
+    const ticketId = index.get(event.target)?.ticketId || index.get(jobId)?.ticketId;
     if (!ticketId || progressByTicket.has(ticketId)) continue;
-    const hasProgress = Boolean(
-      event.progress
-      && (
-        (event.progress.percent !== undefined && event.progress.percent !== null)
-        || Boolean(event.progress.message)
-      ),
-    );
-    progressByTicket.set(ticketId, hasProgress ? event.progress : null);
+    const progress = event.to?.progress;
+    progressByTicket.set(ticketId, progress && (progress.percent != null || progress.message) ? progress : null);
   }
   return progressByTicket;
 }
@@ -1067,7 +948,7 @@ export function kanbanColumns(snapshot, activeDetail = null, options = {}) {
   const allTickets = new Map();
   for (const entry of tasks) {
     for (const item of entry.tickets || []) {
-      allTickets.set(item.ticket.record.id, item.ticket.record.objective);
+      allTickets.set(item.ticket.record.id, recordTitle(item.ticket.record));
     }
   }
   const timelineProgress = latestTicketProgress(snapshot);
@@ -1085,7 +966,7 @@ export function kanbanColumns(snapshot, activeDetail = null, options = {}) {
 
   for (const entry of tasks) {
     const taskId = entry.task.record.id;
-    const taskObjective = entry.task.record.objective;
+    const taskTitle = recordTitle(entry.task.record);
     for (const item of entry.tickets || []) {
       const record = item.ticket.record;
       const ticketId = record.id;
@@ -1115,14 +996,12 @@ export function kanbanColumns(snapshot, activeDetail = null, options = {}) {
         kind: "ticket",
         ticketId,
         taskId,
-        taskObjective,
+        taskTitle,
         row: item.ticket,
         status: record.status,
-        objective: record.objective,
-        summary: item.ticket.display?.summary || "",
+        title: recordTitle(record),
         workerId: record.worker_id,
-        sessionId: record.session_id,
-        jobs,
+          jobs,
         jobsCompleted,
         jobsTotal: jobs.length,
         activeJob,
@@ -1366,7 +1245,7 @@ export function treeScene(snapshot, options = {}) {
       const item = visibleTickets.get(ticket.ticket.record.id);
       const level = depth(item.ticketId);
       const dependsIds = item.row.record.depends || [];
-      const dependsTitles = dependsIds.map(id => allTicketRows.get(id)?.row.record.objective || id);
+      const dependsTitles = dependsIds.map(id => recordTitle(allTicketRows.get(id)?.row.record) || id);
       ticketNodes.push({
         ...item,
         x: m.paddingX,

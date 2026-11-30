@@ -4,10 +4,11 @@ import json
 import struct
 import threading
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from http.server import ThreadingHTTPServer
 
-from server import CoreClient, CoreError, make_handler, normalize_allow_hosts
+from server import CoreClient, CoreError, LEGACY_PROTOCOL, make_handler, normalize_allow_hosts, terminal_main
 from scripts.sync_orca_plugin import check_sync
 
 
@@ -16,7 +17,7 @@ class FakeCore(CoreClient):
         super().__init__("ttjcore", "~/sample/path/sample.profile", "trusted-owner")
         self.calls = []
         self.snapshot = {
-            "ticket": {"record": {"worker_id": "wkr-abcdef-1", "session_id": "ssn-abcdef-1"}},
+            "ticket": {"record": {"worker_id": "wkr-abcdef-1"}},
             "job": {"record": {"id": "job-abcdef-1"}},
             "run": {"active": True, "record": {"id": "run-abcdef-1"}},
         }
@@ -24,6 +25,34 @@ class FakeCore(CoreClient):
     def invoke(self, method, params):
         self.calls.append((method, copy.deepcopy(params)))
         return copy.deepcopy(self.snapshot) if method == "ticket.snapshot" else {"ok": True}
+
+
+class TerminalBrowserTests(unittest.TestCase):
+    def test_passes_the_terminal_mode_with_the_existing_url_parameters(self):
+        url = "http://127.0.0.1:8100/list?profile=sample#detail"
+        for options, executable in [([], "carbonyl"), (["--browser", "sample-browser"], "sample-browser")]:
+            with self.subTest(options=options), patch("server.subprocess.call", return_value=7) as launch:
+                self.assertEqual(terminal_main([url, *options]), 7)
+                launch.assert_called_once_with([executable, "http://127.0.0.1:8100/list?profile=sample&ttj-terminal=1#detail"])
+
+    def test_standalone_launcher_uses_local_defaults_and_requires_pixel_display(self):
+        url = "http://127.0.0.1:8100/list?profile=sample"
+        defaults = {"TTJWEB_URL": url, "TTJWEB_BROWSER": "sample-carbonyl"}
+        with (
+            patch("server.sys.platform", "linux"),
+            patch("terminal_input.run", return_value=0) as launch,
+            patch.dict("server.os.environ", defaults),
+        ):
+            terminal_main([], prog="ttjweb", pixel_only=True)
+            launch.assert_called_once_with("sample-carbonyl", f"{url}&ttj-terminal=1", pixels=True)
+
+    def test_rejects_non_loopback_urls_before_launch(self):
+        with patch("server.subprocess.call") as launch, patch("sys.stderr"):
+            for url in ["https://example.com/", "http://localhost@example.com/", "http://localhost:invalid/"]:
+                with self.subTest(url=url), self.assertRaises(SystemExit) as error:
+                    terminal_main([url])
+                self.assertEqual(error.exception.code, 2)
+            launch.assert_not_called()
 
 
 class AuthorityTests(unittest.TestCase):
@@ -36,12 +65,12 @@ class AuthorityTests(unittest.TestCase):
         self.assertEqual(self.core.calls[-1][1]["mode"], "management")
 
     def test_execution_identity_comes_from_current_ticket(self):
-        self.core.request("run.progress", {
+        self.core.request("run.finish", {
             "ticket_id": "tkt-abcdef-1", "id": "run-abcdef-1", "revision": 3,
-            "percent": 37, "actor": ["forged"], "mode": "management",
+            "result": "succeeded", "actor": ["forged"], "mode": "management",
         })
         params = self.core.calls[-1][1]
-        self.assertEqual(params["actor"], ["wkr-abcdef-1", "ssn-abcdef-1"])
+        self.assertEqual(params["actor"], ["wkr-abcdef-1"])
         self.assertEqual(params["mode"], "execution")
         self.assertNotIn("ticket_id", params)
 
@@ -54,7 +83,7 @@ class AuthorityTests(unittest.TestCase):
             self.assertEqual([method for method, _ in self.core.calls], ["ticket.snapshot"])
 
     def test_unknown_method_is_not_forwarded(self):
-        for blocked in ["document.import", "job.delete", "run.delete", "unknown.method"]:
+        for blocked in ["document.import", "job.delete", "run.delete", "session.create", "session.list", "run.progress", "unknown.method"]:
             with self.assertRaises(CoreError):
                 self.core.request(blocked, {})
         self.assertEqual(self.core.calls, [])
@@ -65,9 +94,8 @@ class AuthorityTests(unittest.TestCase):
             "task.create", "task.update", "task.delete", "task.purge",
             "ticket.create", "ticket.update", "ticket.delete",
             "worker.create", "worker.update", "worker.delete",
-            "session.create", "session.update", "session.delete",
             "knowledge.create", "knowledge.update", "knowledge.delete",
-            "status.set",
+            "status.set", "job.create",
         ]
         for method in methods:
             self.core.calls.clear()
@@ -76,10 +104,7 @@ class AuthorityTests(unittest.TestCase):
             self.assertEqual(called_method, method)
             self.assertEqual(params["actor"], ["trusted-owner"], method)
             self.assertEqual(params["mode"], "management", method)
-            if method == "task.purge":
-                self.assertNotIn("reason", params)
-            else:
-                self.assertTrue(params.get("reason"), method)
+            self.assertNotIn("reason", params, method)
 
     def test_task_purge_strips_empty_reason_and_preserves_explicit_reason(self):
         self.core.request("task.purge", {"id": "tsk-abcdef-1", "revision": 2, "reason": ""})
@@ -89,14 +114,14 @@ class AuthorityTests(unittest.TestCase):
         self.core.request("task.purge", {"id": "tsk-abcdef-1", "revision": 2, "reason": " explicit "})
         self.assertEqual(self.core.calls[-1][1]["reason"], "explicit")
 
-    def test_blank_or_whitespace_reason_falls_back_to_default_on_mutations(self):
+    def test_blank_or_whitespace_reason_is_omitted_on_mutations(self):
         for raw_reason in ["", "   ", None]:
             self.core.calls.clear()
             self.core.request("task.update", {"id": "tsk-abcdef-1", "revision": 1, "patch": {}, "reason": raw_reason})
-            self.assertEqual(self.core.calls[-1][1]["reason"], "TTJWeb: task.update")
+            self.assertNotIn("reason", self.core.calls[-1][1])
         self.core.calls.clear()
-        self.core.request("run.progress", {"ticket_id": "tkt-abcdef-1", "id": "run-abcdef-1", "revision": 2, "percent": 50, "reason": "   "})
-        self.assertEqual(self.core.calls[-1][1]["reason"], "TTJWeb: run.progress")
+        self.core.request("run.finish", {"ticket_id": "tkt-abcdef-1", "id": "run-abcdef-1", "revision": 2, "result": "succeeded", "reason": "   "})
+        self.assertNotIn("reason", self.core.calls[-1][1])
 
     def test_knowledge_read_methods_are_whitelisted_and_strip_actor_mode(self):
         self.core.request("knowledge.get", {"id": "knw-abcdef-1", "include_deleted": True, "actor": ["forged"], "mode": "management"})
@@ -108,6 +133,99 @@ class AuthorityTests(unittest.TestCase):
         method, params = self.core.calls[-1]
         self.assertEqual(method, "knowledge.list")
         self.assertEqual(params, {"parent": "pj-abcdef-1"})
+
+
+class ProfileTests(unittest.TestCase):
+    def test_legacy_detail_uses_only_read_methods_and_preserves_real_runs(self):
+        core = CoreClient("legacy", None, "owner", LEGACY_PROTOCOL)
+        ticket = {"record": {"task": "task", "jobs": ["done", "current"], "handoffs": ["local work"]}}
+        task = {"record": {"project": "project"}}
+        current = {"record": {"id": "current", "status": "todo"}}
+        done = {"record": {"id": "done", "status": "completed"}}
+        run = {"active": False, "record": {"id": "run", "job": "done", "generation": 1}}
+        calls = []
+
+        def invoke(method, params):
+            calls.append((method, params))
+            return {
+                ("ticket.get", "ticket"): ticket,
+                ("task.get", "task"): task,
+                ("job.list", "ticket"): {"items": [current, done], "cursor": 4},
+                ("run.list", "done"): {"items": [run], "cursor": 5},
+                ("run.list", "current"): {"items": [], "cursor": 5},
+            }[(method, params.get("id", params.get("parent")))]
+
+        core.invoke = invoke
+        detail = core.request("ticket.snapshot", {"id": "ticket", "actor": ["forged"]})
+        self.assertEqual(detail, {
+            "ticket": ticket, "task": task, "job": current, "run": None,
+            "project_id": "project", "runs_by_job": {"done": [run], "current": []}, "cursor": 5,
+        })
+        self.assertEqual(calls, [
+            ("ticket.get", {"id": "ticket"}), ("task.get", {"id": "task"}),
+            ("job.list", {"parent": "ticket"}), ("run.list", {"parent": "done"}),
+            ("run.list", {"parent": "current"}),
+        ])
+
+    def test_profile_is_bound_to_each_http_request_even_while_waiting(self):
+        sample, legacy = FakeCore(), FakeCore()
+        legacy.protocol = LEGACY_PROTOCOL
+        entered, release = threading.Event(), threading.Event()
+        invoke = sample.invoke
+
+        def wait(method, params):
+            if method == "events.wait":
+                entered.set()
+                if not release.wait(5):
+                    raise CoreError("timeout")
+                return {"cursor": 8, "events": [{"source": "sample"}]}
+            return invoke(method, params)
+
+        sample.invoke = wait
+        with ThreadingHTTPServer(("127.0.0.1", 0), make_handler(profiles={
+            "sample": ("Sample", sample), "legacy": ("Legacy", legacy),
+        })) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            port = server.server_address[1]
+
+            def request(path, method=None, params=None):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=6)
+                try:
+                    body = json.dumps({"method": method, "params": params or {}}) if method else None
+                    conn.request("POST" if method else "GET", path, body, {
+                        "Origin": f"http://127.0.0.1:{port}", "Content-Type": "application/json",
+                    })
+                    response = conn.getresponse()
+                    return response.status, json.loads(response.read())
+                finally:
+                    conn.close()
+
+            result = []
+            pending = threading.Thread(target=lambda: result.append(request("/api/call?profile=sample", "events.wait")))
+            pending.start()
+            try:
+                self.assertTrue(entered.wait(5))
+                status, meta = request("/api/meta?profile=legacy")
+                self.assertEqual(status, 200)
+                self.assertTrue(meta["readOnly"])
+                self.assertEqual(meta["profile"], "legacy")
+                self.assertNotIn("watch_prefix", meta)
+                self.assertEqual(request("/api/call?profile=legacy", "project.list")[0], 200)
+                self.assertEqual(request("/api/call?profile=legacy", "run.finish")[0], 403)
+                self.assertEqual(request("/api/call?profile=legacy", "worker.list")[0], 422)
+                self.assertEqual(request("/api/call?profile=legacy", "core.stop")[0], 422)
+                self.assertEqual(request("/api/call?profile=unknown", "project.update")[0], 404)
+                self.assertEqual(request("/api/call", "project.update")[0], 404)
+                self.assertEqual(legacy.calls, [("project.list", {})])
+                self.assertEqual(request("/api/call?profile=sample", "project.update", {"actor": ["forged"]})[0], 200)
+                self.assertEqual(sample.calls[-1][1]["actor"], ["trusted-owner"])
+            finally:
+                release.set()
+                pending.join(6)
+                server.shutdown()
+                thread.join()
+            self.assertEqual(result, [(200, {"result": {"cursor": 8, "events": [{"source": "sample"}]}})])
 
 
 class HTTPTests(unittest.TestCase):
@@ -564,7 +682,7 @@ class RemoteAccessAndAuthTests(unittest.TestCase):
         self.assertEqual(json.loads(data)["result"], {"ok": True})
 
         # WRITE blocked with 403
-        for write_method in ["project.create", "status.set", "run.progress"]:
+        for write_method in ["project.create", "status.set", "run.finish"]:
             status, _, _ = self._raw_request(
                 port,
                 "POST",

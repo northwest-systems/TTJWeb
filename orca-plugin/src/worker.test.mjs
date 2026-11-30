@@ -33,7 +33,7 @@ function startFakeTtjServer({ authToken = "", readOnly = false, allowHosts = [] 
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({
           actor: "ttjweb",
-          protocol: "TTJ/1.1.0",
+          protocol: "TTJ/1.2.0",
           watch_prefix: "ttjcore",
           allowHosts,
           readOnly,
@@ -612,7 +612,7 @@ test("ttj.serverStart requires workdir and corePath, spawns with auto Tailscale 
           status: 200,
           text: async () => JSON.stringify({
             actor: "ttjweb",
-            protocol: "TTJ/1.1.0",
+            protocol: "TTJ/1.2.0",
             watch_prefix: "ttjcore",
             allowHosts: [`sample-other.tail0000.ts.net:${port}`],
             readOnly: true,
@@ -749,7 +749,7 @@ test("ttj.serverStop on external server kills ONLY exact target port server.py P
       return {
         ok: true,
         status: 200,
-        text: async () => JSON.stringify({ actor: "ttjweb", protocol: "TTJ/1.1.0", watch_prefix: "ttjcore" }),
+        text: async () => JSON.stringify({ actor: "ttjweb", protocol: "TTJ/1.2.0", watch_prefix: "ttjcore" }),
       };
     },
     execFileAsync: async (cmd, args) => {
@@ -821,7 +821,7 @@ test("real isolated child process start and stop on ephemeral port cleans up cle
     "    def log_message(self, *a): pass",
     "    def do_GET(self):",
     "        if self.path == '/api/meta':",
-    "            body = json.dumps({'actor':'ttjweb','protocol':'TTJ/1.1.0','watch_prefix':'ttjcore','allowHosts':args.allow_host,'readOnly':args.read_only,'authEnabled':False}).encode()",
+    "            body = json.dumps({'actor':'ttjweb','protocol':'TTJ/1.2.0','watch_prefix':'ttjcore','allowHosts':args.allow_host,'readOnly':args.read_only,'authEnabled':False}).encode()",
     "            self.send_response(200)",
     "            self.send_header('Content-Type','application/json')",
     "            self.send_header('Content-Length', str(len(body)))",
@@ -879,7 +879,7 @@ test("real isolated child process start and stop on ephemeral port cleans up cle
   }
 });
 
-test("server mode relays run.progress payload intact and propagates server error status", async () => {
+test("server mode relays run.finish payload intact and propagates server error status", async () => {
   const srv = await startFakeTtjServer();
   try {
     const host = mockHost({
@@ -893,7 +893,7 @@ test("server mode relays run.progress payload intact and propagates server error
     const worker = await mountWorker(main, { host });
     try {
       const result = await worker.request("ttj.call", {
-        method: "run.progress",
+        method: "run.finish",
         params: {
           ticket_id: "tkt-abc-1",
           id: "run-abc-1",
@@ -904,7 +904,7 @@ test("server mode relays run.progress payload intact and propagates server error
           mode: "management",
         },
       });
-      assert.equal(result.echoMethod, "run.progress");
+      assert.equal(result.echoMethod, "run.finish");
       assert.deepEqual(result.echoParams, {
         ticket_id: "tkt-abc-1",
         id: "run-abc-1",

@@ -1,6 +1,6 @@
 # TTJWeb
 
-TTJCoreを通常のブラウザ・Orca内ブラウザから操作するローカル専用UIです。Project・Task・Ticketと順序付きJobを登録し、Runの開始・終了、進捗率・メッセージの報告、達成条件の確認と完了記録を行えます。
+TTJCoreを通常のブラウザ・Orca内ブラウザから操作するローカル専用UIです。Project・Task・Ticketと順序付きJobを登録し、Job の状態、任意の Run、達成条件の確認と完了を記録できます。
 
 ## 表示形式とレスポンシブ対応
 
@@ -9,14 +9,14 @@ URLで4つの表示形式を切り替えられます。ブラウザの戻る・�
 - ツリー：`/?view=tree`（`/tree` も利用可能） — Task配下のTicketと先行依存のつながりをパン＆ズーム可能なインタラクティブツリーで表示（カード中央からの直角分岐・収束点と非接続交差のまたぐ半円を描き分け）
 - カンバン：`/?view=kanban`（`/kanban` も利用可能） — 作業状態（未着手・作業中・待機・保留/障害・完了・中止）ごとのボード表示
 - リスト：`/?view=list`（`/list` も利用可能） — TaskとTicketの目標・状態・担当を一覧表示
-- タイムライン：`/?view=timeline`（`/timeline` も利用可能） — 作成・状態変更・Run実行・進捗報告の履歴を時系列表示
+- タイムライン：`/?view=timeline`（`/timeline` も利用可能） — Task・Ticket の作成・削除・状態変更と、Ticket ごとの現在 Job の最新の状態変更を表示します。
 
 選択中のProject・Task・Ticketはクエリパラメータ（`project` / `task` / `ticket`）で保持されます。フィルタポップオーバーから進行対象のみ・ステータス・担当者・キーワード検索を組み合わせてツリー・カンバン・リストへ一貫適用できます。右上の歯車アイコンから設定モーダル（テーマ・表示タイムゾーン・接続情報・Jobアイコンキー一覧・Project/Worker管理）を、本アイコンからProjectの記録・知識（Knowledge）を管理できます。
 
 ## 必要なもの
 
 - Python 3.10以降。標準ライブラリだけを使い、pipで追加するpackageはありません。
-- run.progress・ticket.snapshot対応のTTJCore。通常のTTJ 1.1.0文書に加え、Coreの進捗APIを使います。
+- TTJ 1.2.0 に対応する TTJCore。Ticket と Job の詳細では、対象の作業文脈を表示します。
 - 同じPCのブラウザ。HTML・CSS・JavaScript（ESM）はbuildなしで配信します。
 
 ## 起動する
@@ -41,21 +41,79 @@ python3 server.py --home ~/sample/path/sample.profile
 
 表示されたhttp://127.0.0.1:8765を開きます。CoreがPATHにない場合は--coreに実行ファイルのパス（例: `~/sample/path/ttjcore`）、ポートを変える場合は--portを指定します。--port 0は空きポートを使います。--actorで管理主体を変える場合はCoreにも同じ主体の許可が必要です。
 
+複数の起動済み Core を同じ TTJWeb で参照するには、サーバー側の JSON ファイルを `python server.py --profiles profiles.json` で指定し、画面の「設定」から Core プロファイルを選びます。配列の先頭が既定の接続先です。`command` には実行ファイルと起動引数を配列で指定します。`home` を省略すると Core 側の既定プロファイルを使い、`actor` を省略すると `ttjweb` を使います。TTJ/1.0.0 と TTJ/1.1.0 の接続先は閲覧専用です。
+
+```json
+[
+  {"id": "sample", "label": "サンプル", "command": ["ttjcore"], "home": "sample-profile", "protocol": "TTJ/1.2.0"},
+  {"id": "legacy", "label": "既存プロジェクト", "command": ["ttjcore-legacy"], "protocol": "TTJ/1.0.0"}
+]
+```
+
+## 端末ブラウザで開く
+
+Carbonyl が利用できる Linux または WSL の端末で、起動済みの TTJWeb を開けます。サーバーが表示したループバック URL を指定します。
+
+~~~bash
+python3 server.py terminal 'http://127.0.0.1:8765/'
+~~~
+
+Carbonyl が PATH にない場合や別の対応ブラウザを使う場合は、`--browser` で URL を引数として受け取る実行ファイルを指定します。Windows の TTJWeb を WSL から開く場合は、WSL 側から到達できるループバック URL を渡します。
+
+Orca の端末などで Carbonyl の日本語入力や Tab 操作がうまく通らない場合は、Linux または WSL で `--input-assist` を付けます。
+
+~~~bash
+python3 server.py terminal --input-assist 'http://127.0.0.1:8765/'
+~~~
+
+端末で確定した UTF-8 文字列と Tab、Shift+Tab、Enter、Esc、矢印などを Chromium に渡します。マウスは Carbonyl が処理します。Ctrl+C で端末ブラウザを終了できます。
+
+Orca などの Kitty 画像対応端末では、`--pixels` でページをピクセル画像として表示できます。日本語や細い罫線を読みやすくし、入力補助も有効になります。
+
+~~~bash
+python3 server.py terminal --pixels 'http://127.0.0.1:8765/'
+~~~
+
+### `ttjweb` コマンドで開く
+
+Linux または WSL で、この作業ツリーの `ttjweb` を PATH の通ったディレクトリから使えます。たとえば、作業ツリー内で実行権限を付け、既存の `~/.local/bin` にシンボリックリンクを作ります。
+
+~~~bash
+chmod +x ttjweb
+ln -s "$(pwd)/ttjweb" ~/.local/bin/ttjweb
+ttjweb
+~~~
+
+既定では起動済みの `http://127.0.0.1:8765/` を開きます。別のポートやプロファイルを使う場合は URL または `TTJWEB_URL` を指定します。Carbonyl が PATH にない場合は `--browser` または `TTJWEB_BROWSER` を使います。
+
+Linux・WSL シェルや端末マルチプレクサーのペインでも同じコマンドを使います。Kitty 画像表示に対応していることが必要です。対応していない端末ではエラーを表示して終了します。マルチプレクサーを使う場合は、外側の端末まで画像を届けられる構成が必要です。
+
+### 公開リリースへの更新
+
+`ttjweb update` は最新の公開 TTJWeb リリースと、そこに指定された互換 TTJCore リリースを組にしてインストールします。Git はリリースタグの取得に、Rust の Cargo は TTJCore のビルドに使います。
+
+~~~bash
+ttjweb update --home ~/sample/path/sample.profile
+ttjweb serve --home ~/sample/path/sample.profile
+~~~
+
+`--home` を省略すると TTJCore の既定プロファイルを選びます。更新時にその DB が TTJ 1.1.0 形式なら、保存済みの履歴や表示設定を引き継いで 1.2.0 へ移行します。対象の Core が起動中なら更新後の Core を起動します。TTJWeb サーバーの起動には `ttjweb serve` を使うと、インストールした組を利用できます。起動中のサーバーには次回起動から適用されます。
+
 ## 作業の流れ
 
-1. ProjectとTaskを作成し、目標と達成条件を登録する。
-2. 「担当Sessionを登録」で作業担当者とSessionを作成する。
-3. Ticketに担当SessionとJob列を登録する。担当とJob計画は確定後に変更しない。
-4. Runを開始し、実際の作業に合わせて進捗率とメッセージを報告する。
-5. Runを終了し、達成条件を確認してJobを完了する。全Job終了後のTicketはCoreが集約し、Taskは達成条件を確認して明示完了する。
+1. Project を作成し、Task の題名と完了条件を登録する。
+2. 担当 Worker を選ぶ。必要なら Worker を登録する。
+3. Ticket と各 Job の題名を入力し、Ticket に担当 Worker と Job 列を登録する。担当と Job 計画は確定後に変更できない。
+4. Ticket 詳細または現在の Job 詳細の「Jobの状態を変更」で開始や再開を記録する。試行を記録する Job は作成時に「Runを使う」を選ぶ。
+5. 実行中の Run があれば終了し、証拠を完了条件に照らして Job を完了する。全 Job 終了後の Ticket は Core が集約する。Task は完了条件を確認して明示的に完了する。
 
-進捗100%やRunの終了だけでJobを完了させません。再試行・後続Jobの開始時には前回実行の停止・副作用の安全確認を入力します。保留・中止時の外部processの停止は実行側の責務です。
+未終了 Ticket の作業範囲内で Job を補う場合は、Ticket 詳細の「末尾にJobを追加」から、1回に限り複数の Job をまとめて追加できます。保留・中止時の外部processの停止は実行側の責務です。
 
-「端末監視コマンドをコピー」で、同じCore/profileを参照するOSC 7501監視コマンドを取得できます。Orcaの専用端末で実行すると進捗を表示します。CoreがWSL内で動いている場合はWindows PowerShell向けのwslコマンドを生成します。
+「端末監視コマンドをコピー」で、同じCore/profileを参照するOSC 7501監視コマンドを取得できます。Orca の端末で実行すると、現在の Job と状態を表示します。CoreがWSL内で動いている場合はWindows PowerShell向けのwslコマンドを生成します。
 
 ## 接続と権限
 
-デフォルトではサーバーは `127.0.0.1` だけで待ち受け、`127.0.0.1:<port>` / `localhost:<port>` の `Host` と同じ画面の `http://<Host>` `Origin` からの JSON 操作だけを受け付けます。Core の IPC token や DB をブラウザへ公開しません。管理 actor はサーバー起動時の設定で固定し、実行 actor は対象 Ticket の現在 Job/Run から取得します。ブラウザから指定された actor や mode を信用しません。
+デフォルトではサーバーは `127.0.0.1` だけで待ち受け、`127.0.0.1:<port>` / `localhost:<port>` の `Host` と同じ画面の `http://<Host>` `Origin` からの JSON 操作だけを受け付けます。Core の IPC token や DB をブラウザへ公開しません。管理 actor はサーバー起動時の設定で固定し、実行 actor は対象 Ticket の担当 Worker とし、現在の Job または Run を照合します。ブラウザから指定された actor や mode を信用しません。
 
 Core への操作は `ttjcore rpc` で中継します。DB には直接接続せず、Core の revision・認可・原子的な変更と履歴を使います。状態更新は既存 event を待ち受けて再取得します。
 
