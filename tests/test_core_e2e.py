@@ -195,6 +195,8 @@ class RealCoreE2ETests(unittest.TestCase):
         tsk = self.call_ok("status.set", {"id": tsk_id, "revision": tsk["revision"], "status": "todo", "release": True, "reason": "resume"})
 
         # Ticket create & update
+        missing_job = {"task_id": tsk_id, "worker_id": w1["record"]["id"], "title": "Empty plan", "jobs": []}
+        self.assertEqual(self.call_api("ticket.create", {"record": missing_job})[0], 422)
         tkt = self.call_ok(
             "ticket.create",
             {
@@ -247,11 +249,14 @@ class RealCoreE2ETests(unittest.TestCase):
         self.assertNotIn("progress", run1)
         self.assertEqual(self.call_api("run.progress", {"ticket_id": tkt_id})[0], 422)
 
-        # Run finish & Job 1 complete
-        self.call_ok("run.finish", {"ticket_id": tkt_id, "id": run1_id, "revision": run1["revision"], "result": "succeeded"})
+        # Retry without a safety prompt payload, then complete Job 1 with evidence.
+        self.call_ok("run.finish", {"ticket_id": tkt_id, "id": run1_id, "revision": run1["revision"], "result": "failed"})
+        job1 = self.call_ok("ticket.snapshot", {"id": tkt_id})["job"]
+        retry = self.call_ok("run.start", {"ticket_id": tkt_id, "job": first_id, "revision": job1["revision"]})["run"]
+        self.call_ok("run.finish", {"ticket_id": tkt_id, "id": retry["record"]["id"], "revision": retry["revision"], "result": "succeeded"})
         tsnap = self.call_ok("ticket.snapshot", {"id": tkt_id})
         job1 = tsnap["job"]
-        self.call_ok("status.set", {"id": job1["record"]["id"], "revision": job1["revision"], "status": "completed", "criteria_met": True, "result": "J1 ok"})
+        self.call_ok("status.set", {"id": job1["record"]["id"], "revision": job1["revision"], "status": "completed", "result": "J1 ok"})
 
         # Job 2 may start and finish without a Run.
         tsnap = self.call_ok("ticket.snapshot", {"id": tkt_id})
@@ -261,13 +266,13 @@ class RealCoreE2ETests(unittest.TestCase):
         job2 = tsnap["job"]
         self.assertIsNone(tsnap["run"])
         rejected, _ = self.call_api("status.set", {"id": job2["record"]["id"], "revision": job2["revision"],
-                                                    "status": "completed", "criteria_met": False, "result": "J2 not checked"})
+                                                    "status": "completed", "result": "  "})
         self.assertEqual(rejected, 422)
-        self.call_ok("status.set", {"id": job2["record"]["id"], "revision": job2["revision"], "status": "completed", "criteria_met": True, "result": "J2 ok"})
+        self.call_ok("status.set", {"id": job2["record"]["id"], "revision": job2["revision"], "status": "completed", "result": "J2 ok"})
 
         psnap = self.call_ok("project.snapshot", {"id": pj_id})
         tsk_now = psnap["tasks"][0]["task"]
-        self.call_ok("status.set", {"id": tsk_id, "revision": tsk_now["revision"], "status": "completed", "criteria_met": True, "result": "Task ok"})
+        self.call_ok("status.set", {"id": tsk_id, "revision": tsk_now["revision"], "status": "completed", "result": "Task ok"})
 
         # Knowledge CRUD & supersede
         kn1 = self.call_ok("knowledge.create", {"parent": pj_id, "record": {"content": "方針1\n根拠1"}, "reason": "add"})

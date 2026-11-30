@@ -2400,7 +2400,7 @@ function renderTaskModal(taskId) {
   pauseBtn.type = "button";
   pauseBtn.disabled = isEnd || readOnly;
   if (readOnly) pauseBtn.title = READ_ONLY_TIP;
-  pauseBtn.onclick = () => openPauseTaskDialog(task);
+  pauseBtn.onclick = () => setTaskPaused(task, pauseBtn);
 
   const completeBtn = node("button", "btn primary sm", "Taskを完了");
   completeBtn.type = "button";
@@ -3500,7 +3500,6 @@ function openRenameProjectDialog() {
   if (!project) return;
   openDialog("Project名を変更", [
     { name: "name", required: true, label: "Project名", value: project.record.name },
-    { name: "reason", label: "変更理由", required: false, placeholder: "任意" },
   ], async values => {
     const name = requireText(values.name, "Project名");
     const params = {
@@ -3508,7 +3507,6 @@ function openRenameProjectDialog() {
       revision: project.revision,
       patch: { name },
     };
-    if (values.reason?.trim()) params.reason = values.reason.trim();
     const updated = await perform("project.update", params);
     showToast(updated?.revision === project.revision ? "同じProject名のため変更はありませんでした" : "Project名を変更しました");
   }, "変更");
@@ -3516,13 +3514,10 @@ function openRenameProjectDialog() {
 
 function openDeleteProjectDialog(project) {
   if (!project) return;
-  openDialog("Projectを削除", [
-    { name: "reason", label: "削除理由（任意）", required: false },
-  ], async values => {
+  openDialog("Projectを削除", [], async () => {
     await api("project.delete", {
       id: project.record.id,
       revision: project.revision,
-      reason: values.reason.trim() || undefined,
     });
     clearError();
     closeDetailModal({ sync: false });
@@ -3798,16 +3793,16 @@ function openNewTaskDialog() {
 
 function openEditTaskDialog(task) {
   const rec = task.record;
+  const criteriaChanged = criteria => JSON.stringify(criteria) !== JSON.stringify(rec.criteria || []);
   openDialog("Taskを編集", [
     { name: "title", required: true, label: "題名（必須）", value: recordTitle(rec), placeholder: "作業を識別する題名" },
     { name: "summary", label: "カード補足メモ（任意・1行）", required: false, value: task.display?.summary || "", placeholder: "省略可：カード下段に表示する短い補足" },
     { name: "criteria", required: true, label: "完了条件（1行に1つ）", type: "textarea", value: (rec.criteria || []).join("\n") },
     { name: "deadline", label: "期限（空欄で解除・例: 2026-12-31 18:00）", required: false, value: rec.deadline || "" },
-    { name: "reason", label: "変更理由（完了条件を変更する場合は必須）", required: false },
+    { name: "reason", label: "完了条件の変更理由" },
   ], async values => {
     const title = requireText(values.title, "題名");
     const criteria = requireLines(values.criteria, "完了条件");
-    const criteriaChanged = JSON.stringify(criteria) !== JSON.stringify(rec.criteria || []);
     const patch = {
       title,
       criteria,
@@ -3818,11 +3813,20 @@ function openEditTaskDialog(task) {
       revision: task.revision,
       patch,
       display: { summary: values.summary.trim() },
-      reason: criteriaChanged ? requireText(values.reason, "変更理由") : values.reason.trim() || undefined,
+      reason: criteriaChanged(criteria) ? requireText(values.reason, "完了条件の変更理由") : undefined,
     };
     const updated = await perform("task.update", params);
     showToast(updated?.revision === task.revision ? "同じ内容のため変更はありませんでした" : "Taskを更新しました");
-  }, "保存");
+  }, "保存", fields => {
+    const criteria = fields.querySelector('[name="criteria"]');
+    const reason = fields.querySelector('[name="reason"]');
+    const updateReason = () => {
+      reason.required = criteriaChanged(lines(criteria.value));
+      reason.closest("label").hidden = !reason.required;
+    };
+    criteria.addEventListener("input", updateReason);
+    updateReason();
+  });
 }
 
 function openCancelTaskDialog(task) {
@@ -3842,13 +3846,10 @@ function openCancelTaskDialog(task) {
 }
 
 function openDeleteTaskDialog(task) {
-  openDialog("Taskを論理削除", [
-    { name: "reason", label: "削除理由（任意）", required: false },
-  ], async values => {
+  openDialog("Taskを論理削除", [], async () => {
     await perform("task.delete", {
       id: task.record.id,
       revision: task.revision,
-      reason: values.reason.trim() || undefined,
     });
     closeDetailModal({ historyMode: "replace" });
     showToast("Taskを論理削除しました");
@@ -3939,6 +3940,7 @@ function buildDependsEditor(initialIds = [], excludeTicketId = null) {
       if (input.value === id) input.checked = checked;
     }
     renderSelection();
+    idsInput.dispatchEvent(new Event("change"));
   }
 
   function renderCandidates() {
@@ -4190,6 +4192,7 @@ function openNewTicketDialog(preferredTaskId = null) {
         remove.setAttribute("aria-label", `${title} を削除`);
         up.disabled = index === 0;
         down.disabled = index === count - 1;
+        remove.disabled = count === 1;
       }
     }
 
@@ -4234,6 +4237,8 @@ function openNewTicketDialog(preferredTaskId = null) {
 function openEditTicketDialog(ticket) {
   const rec = ticket.record;
   const initialDepends = parseDependsInput(rec.depends || []);
+  const dependsChanged = ids => ids.length !== initialDepends.length
+    || ids.some((id, index) => id !== initialDepends[index]);
   openDialog("Ticketを編集", [
     { name: "summary", label: "カード補足メモ（任意・1行）", required: false, value: ticket.display?.summary || "", placeholder: "省略可：カード下段に表示する短い補足" },
     { name: "resume", label: "再開条件（空欄で解除）", required: false, value: rec.resume || "" },
@@ -4252,20 +4257,19 @@ function openEditTicketDialog(ticket) {
       required: false,
       value: (rec.artifacts || []).join("\n"),
     },
-    { name: "reason", label: "変更理由（先行Ticketを変更する場合は必須）", required: false },
+    { name: "reason", label: "先行Ticketの変更理由" },
   ], async values => {
     const nextDepends = parseDependsInput(values.depends_ids);
     if (nextDepends.includes(rec.id)) {
       throw new Error("自分自身を先行Ticketに指定することはできません。");
     }
-    const dependsChanged = nextDepends.length !== initialDepends.length
-      || nextDepends.some((id, idx) => id !== initialDepends[idx]);
     const patch = {
       resume: values.resume.trim() || null,
       refs: parseRefsTextarea(values.refs),
       artifacts: lines(values.artifacts),
     };
-    if (!ticket.started || dependsChanged) {
+    const changed = dependsChanged(nextDepends);
+    if (!ticket.started || changed) {
       patch.depends = nextDepends;
     }
     const updated = await perform("ticket.update", {
@@ -4273,7 +4277,7 @@ function openEditTicketDialog(ticket) {
       revision: ticket.revision,
       patch,
       display: { summary: values.summary.trim() },
-      reason: dependsChanged ? requireText(values.reason, "変更理由") : values.reason.trim() || undefined,
+      reason: changed ? requireText(values.reason, "先行Ticketの変更理由") : undefined,
     });
     showToast(updated?.revision === ticket.revision ? "同じ内容のため変更はありませんでした" : "Ticketを更新しました");
   }, "保存", container => {
@@ -4290,17 +4294,22 @@ function openEditTicketDialog(ticket) {
     }
     depSec.append(buildDependsEditor(initialDepends, rec.id));
     fixedBox.after(depSec);
+    const depends = depSec.querySelector('[name="depends_ids"]');
+    const reason = container.querySelector('[name="reason"]');
+    const updateReason = () => {
+      reason.required = dependsChanged(parseDependsInput(depends.value));
+      reason.closest("label").hidden = !reason.required;
+    };
+    depends.addEventListener("change", updateReason);
+    updateReason();
   });
 }
 
 function openDeleteTicketDialog(ticket) {
-  openDialog("Ticketを論理削除", [
-    { name: "reason", label: "削除理由（任意）", required: false },
-  ], async values => {
+  openDialog("Ticketを論理削除", [], async () => {
     await perform("ticket.delete", {
       id: ticket.record.id,
       revision: ticket.revision,
-      reason: values.reason.trim() || undefined,
     });
     closeDetailModal({ historyMode: "replace" });
     showToast("Ticketを論理削除しました");
@@ -4340,34 +4349,27 @@ function openJobStatusDialog(job, statuses) {
       value,
       label: mustResolve(value) ? `制約を解除して${STATUS_LABELS[value]}にする` : STATUS_LABELS[value],
     })) },
-    { name: "reason", label: "変更理由（任意）", type: "textarea", required: false },
+    { name: "reason", label: "中止理由", type: "textarea" },
     { name: "result", label: "確認した成果・結果", type: "textarea" },
-    { name: "verified", label: "達成条件をすべて確認しました", type: "checkbox" },
   ], async values => {
     const status = values.status;
     const params = {
       id: job.record.id,
       revision: job.revision,
       status,
-      reason: status === "canceled" ? requireText(values.reason, "中止理由") : values.reason.trim() || undefined,
     };
     if (source === "paused" && status !== "canceled") params.release = true;
     if (mustResolve(status)) params.resolved = true;
-    if (status === "completed") {
-      params.criteria_met = Boolean(values.verified);
-      params.result = requireText(values.result, "確認した成果・結果");
-    }
+    if (status === "canceled") params.reason = requireText(values.reason, "中止理由");
+    if (status === "completed") params.result = requireText(values.result, "確認した成果・結果");
     await perform("status.set", params);
     showToast("Jobの状態を更新しました");
   }, "確定", fields => {
     const select = fields.querySelector('[name="status"]');
-    const reason = fields.querySelector('[name="reason"]');
     const updateFields = () => {
-      reason.required = select.value === "canceled";
-      reason.closest("label").firstChild.textContent = reason.required ? "中止理由" : "変更理由（任意）";
       for (const [name, visible] of [
+        ["reason", select.value === "canceled"],
         ["result", select.value === "completed"],
-        ["verified", select.value === "completed"],
       ]) {
         const input = fields.querySelector(`[name="${name}"]`);
         input.closest("label").hidden = !visible;
@@ -4382,56 +4384,43 @@ function openJobStatusDialog(job, statuses) {
 function openCompletionDialog(row, label) {
   openDialog(label + "を完了", [
     { name: "result", required: true, label: "確認した成果・結果", type: "textarea", placeholder: "達成条件をどのように確認したか記入してください" },
-    { name: "verified", required: true, label: "達成条件をすべて確認しました", type: "checkbox" },
   ], async values => {
     const result = requireText(values.result, "確認した成果・結果");
-    await perform("status.set", { id: row.record.id, revision: row.revision, status: "completed", criteria_met: true, result });
+    await perform("status.set", { id: row.record.id, revision: row.revision, status: "completed", result });
     showToast(`${label}を完了しました`);
   }, "完了を記録");
 }
 
-function openPauseTaskDialog(task) {
+async function setTaskPaused(task, button) {
   const release = task.record.status === "paused";
   const target = release
     ? task.constraints?.blocked ? "blocked" : task.constraints?.waiting ? "waiting" : task.started ? "doing" : "todo"
     : "paused";
-  openDialog(release ? "保留を解除" : "Taskを保留", [{ name: "reason", label: "判断の理由（任意）", type: "textarea", required: false }], async values => {
-    await perform("status.set", { id: task.record.id, revision: task.revision, status: target, release, reason: values.reason.trim() || undefined });
+  button.disabled = true;
+  try {
+    await perform("status.set", { id: task.record.id, revision: task.revision, status: target, release });
     showToast(release ? "保留を解除しました" : "Taskを保留にしました");
-  }, release ? "解除" : "保留");
+  } catch (error) {
+    showError(error);
+  } finally {
+    button.disabled = false;
+  }
 }
 
 async function startRunFlow(liveDetail, ticketId, triggerBtn) {
   const job = liveDetail.job;
-  const start = async safety => {
-    const trimmedSafety = typeof safety === "string" ? safety.trim() : "";
+  triggerBtn.disabled = true;
+  try {
     await perform("run.start", {
       job: job.record.id,
       revision: job.revision,
-      ...(trimmedSafety ? { safety: trimmedSafety } : {}),
     }, ticketId);
     showToast("Runを開始しました");
-  };
-  const retry = (job.record.runs || []).length > 0;
-  const previousRun = (liveDetail.ticket.record.jobs || []).flatMap(item => item.runs || []).at(-1);
-  const needsSafety = retry || (previousRun && previousRun.result !== "succeeded");
-  if (needsSafety) {
-    openDialog(
-      retry ? "Runを再試行" : "次のJobのRunを開始",
-      [{ name: "safety", required: true, label: "前回実行の停止・残存する副作用の安全確認", type: "textarea" }],
-      values => start(requireText(values.safety, "安全確認の内容")),
-      retry ? "再試行" : "Runを開始",
-    );
-  } else {
-    triggerBtn.disabled = true;
-    try {
-      await start();
-    } catch (error) {
-      showError(error);
-      await refresh(generation, "replace").catch(() => {});
-    } finally {
-      triggerBtn.disabled = false;
-    }
+  } catch (error) {
+    showError(error);
+    await refresh(generation, "replace").catch(() => {});
+  } finally {
+    triggerBtn.disabled = false;
   }
 }
 
@@ -4465,9 +4454,7 @@ function openCancelTicketDialog(ticket) {
       reason,
     });
     showToast("Ticketを中止しました");
-  }, "中止", container => {
-    container.prepend(node("p", "helper", "実行側で必要な停止・安全確認を行ってください。"));
-  }, { danger: true });
+  }, "中止", null, { danger: true });
 }
 
 /* --- Knowledge CRUD --- */
@@ -4532,13 +4519,10 @@ function openRetireKnowledgeDialog(entry) {
 }
 
 function openDeleteKnowledgeDialog(entry) {
-  openDialog("過去の記録・知識を削除", [
-    { name: "reason", label: "削除理由（任意）", required: false },
-  ], async values => {
+  openDialog("過去の記録・知識を削除", [], async () => {
     await perform("knowledge.delete", {
       id: entry.record.id,
       revision: entry.revision,
-      reason: values.reason.trim() || undefined,
     });
     state.knowledgeCache.delete(entry.record.id);
     if (panelState.open) {
@@ -4567,7 +4551,6 @@ function openCreateWorkerDialog() {
 function openRenameWorkerDialog(worker) {
   openDialog("Worker名を変更", [
     { name: "name", required: true, label: "新しい名前", value: worker.record.name },
-    { name: "reason", label: "変更理由", required: false, placeholder: "任意" },
   ], async values => {
     const name = requireText(values.name, "新しい名前");
     const params = {
@@ -4575,7 +4558,6 @@ function openRenameWorkerDialog(worker) {
       revision: worker.revision,
       patch: { name },
     };
-    if (values.reason?.trim()) params.reason = values.reason.trim();
     const updated = await api("worker.update", params);
     clearError();
     await loadPeople();
@@ -4585,13 +4567,10 @@ function openRenameWorkerDialog(worker) {
 }
 
 function openDeleteWorkerDialog(worker) {
-  openDialog("Workerを削除", [
-    { name: "reason", label: "削除理由（任意）", required: false },
-  ], async values => {
+  openDialog("Workerを削除", [], async () => {
     await api("worker.delete", {
       id: worker.record.id,
       revision: worker.revision,
-      reason: values.reason.trim() || undefined,
     });
     clearError();
     await loadPeople();
