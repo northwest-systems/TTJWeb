@@ -107,7 +107,7 @@ ttjweb serve --home ~/sample/path/sample.profile
 4. Ticket 詳細または現在の Job 詳細の「Jobの状態を変更」で開始や再開を記録する。試行を記録する Job は作成時に「Runを使う」を選ぶ。
 5. 実行中の Run があれば終了し、証拠を完了条件に照らして Job を完了する。全 Job 終了後の Ticket は Core が集約する。Task は完了条件を確認して明示的に完了する。
 
-未終了 Ticket の作業範囲内で Job を補う場合は、Ticket 詳細の「末尾にJobを追加」から1件だけ追加できます。Run の再試行・後続 Run の開始時には前回実行の停止・副作用の安全確認を入力します。保留・中止時の外部processの停止は実行側の責務です。
+未終了 Ticket の作業範囲内で Job を補う場合は、Ticket 詳細の「末尾にJobを追加」から、1回に限り複数の Job をまとめて追加できます。保留・中止時の外部processの停止は実行側の責務です。
 
 「端末監視コマンドをコピー」で、同じCore/profileを参照するOSC 7501監視コマンドを取得できます。Orca の端末で実行すると、現在の Job と状態を表示します。CoreがWSL内で動いている場合はWindows PowerShell向けのwslコマンドを生成します。
 

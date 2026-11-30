@@ -4074,18 +4074,87 @@ function jobPlan(group, label) {
   const instructions = get("instructions").value.trim();
   if (instructions) record.instructions = instructions;
   if (get("run").checked) record.run = true;
-  return { record, display: { icon: get("icon").value || "job" } };
+  return { ...record, display: { icon: get("icon").value || "job" } };
+}
+
+function readJobPlans(form) {
+  return [...form.querySelectorAll("[data-job-plan]")].map((group, index) =>
+    jobPlan(group, `Job ${index + 1}`),
+  );
+}
+
+function addJobPlanEditor(container) {
+  const plans = node("div", "modal-row-list");
+  container.append(node("p", "helper", "Jobは上から順に進めます。各Jobのアイコンキーを指定できます。"), plans);
+  const add = node("button", "btn secondary sm", "Jobを追加");
+  add.type = "button";
+  const jobFields = jobPlanFields();
+  function updatePlanControls() {
+    const count = plans.children.length;
+    for (const [index, group] of [...plans.children].entries()) {
+      const title = `Job ${index + 1}`;
+      group.querySelector(".plan-number").textContent = title;
+      const up = group.querySelector(".plan-up");
+      const down = group.querySelector(".plan-down");
+      const remove = group.querySelector(".plan-remove");
+      up.setAttribute("aria-label", `${title} を上へ`);
+      down.setAttribute("aria-label", `${title} を下へ`);
+      remove.setAttribute("aria-label", `${title} を削除`);
+      up.disabled = index === 0;
+      down.disabled = index === count - 1;
+      remove.disabled = count === 1;
+    }
+  }
+
+  function addPlan() {
+    const group = node("div", "job-plan");
+    group.dataset.jobPlan = "";
+    const heading = node("div", "plan-heading");
+    const actions = node("div", "manage-row-actions");
+    const up = node("button", "btn secondary sm plan-up", "↑");
+    const down = node("button", "btn secondary sm plan-down", "↓");
+    const remove = node("button", "btn danger sm plan-remove", "削除");
+    up.type = down.type = remove.type = "button";
+    up.title = "上へ移動";
+    down.title = "下へ移動";
+    up.onclick = () => {
+      group.previousElementSibling.before(group);
+      updatePlanControls();
+      (up.disabled ? down : up).focus();
+    };
+    down.onclick = () => {
+      group.nextElementSibling.after(group);
+      updatePlanControls();
+      (down.disabled ? up : down).focus();
+    };
+    remove.onclick = () => {
+      group.remove();
+      updatePlanControls();
+      add.focus();
+    };
+    actions.append(up, down, remove);
+    heading.append(node("span", "plan-number"), actions);
+    group.append(heading, ...jobFields.map(field));
+    plans.append(group);
+    updatePlanControls();
+  }
+  add.onclick = addPlan;
+  container.append(add);
+  addPlan();
 }
 
 function openAppendJobDialog(ticket) {
-  openDialog("末尾にJobを追加", jobPlanFields(), async (_values, form) => {
+  openDialog("末尾にJobを追加", [], async (_values, form) => {
     await perform("job.create", {
       parent: ticket.record.id,
       revision: ticket.revision,
-      ...jobPlan(form, "追加するJob"),
+      jobs: readJobPlans(form),
     });
     showToast("Jobを末尾に追加しました");
-  }, "追加", fields => fields.prepend(node("p", "helper", "追加できるのは Ticket ごとに1件です。")));
+  }, "追加", fields => {
+    fields.append(node("p", "helper", "末尾への追加操作は Ticket ごとに1回です。"));
+    addJobPlanEditor(fields);
+  });
 }
 
 function openNewTicketDialog(preferredTaskId = null) {
@@ -4140,10 +4209,7 @@ function openNewTicketDialog(preferredTaskId = null) {
     { name: "resume", label: "再開条件（任意）", required: false, placeholder: "待機・保留から再開する条件" },
   ], async (values, formEl) => {
     const ticketTitle = requireText(values.title, "Ticketの題名");
-    const jobs = [...formEl.querySelectorAll("[data-job-plan]")].map((group, index) => {
-      const { record, display } = jobPlan(group, `Job ${index + 1}`);
-      return { ...record, display };
-    });
+    const jobs = readJobPlans(formEl);
 
     let workerId = values.worker_choice || "__new__";
     const createdWorker = workerId === "__new__";
@@ -4196,63 +4262,7 @@ function openNewTicketDialog(preferredTaskId = null) {
     depSec.append(buildDependsEditor());
     container.append(depSec);
 
-    const plans = node("div", "modal-row-list");
-    container.append(node("p", "helper", "Jobは上から順に進めます。各Jobのアイコンキーを指定できます。"), plans);
-    const add = node("button", "btn secondary sm", "Jobを追加");
-    add.type = "button";
-    const jobFields = jobPlanFields();
-    function updatePlanControls() {
-      const count = plans.children.length;
-      for (const [index, group] of [...plans.children].entries()) {
-        const title = `Job ${index + 1}`;
-        group.querySelector(".plan-number").textContent = title;
-        const up = group.querySelector(".plan-up");
-        const down = group.querySelector(".plan-down");
-        const remove = group.querySelector(".plan-remove");
-        up.setAttribute("aria-label", `${title} を上へ`);
-        down.setAttribute("aria-label", `${title} を下へ`);
-        remove.setAttribute("aria-label", `${title} を削除`);
-        up.disabled = index === 0;
-        down.disabled = index === count - 1;
-        remove.disabled = count === 1;
-      }
-    }
-
-    function addPlan() {
-      const group = node("div", "job-plan");
-      group.dataset.jobPlan = "";
-      const heading = node("div", "plan-heading");
-      const actions = node("div", "manage-row-actions");
-      const up = node("button", "btn secondary sm plan-up", "↑");
-      const down = node("button", "btn secondary sm plan-down", "↓");
-      const remove = node("button", "btn danger sm plan-remove", "削除");
-      up.type = down.type = remove.type = "button";
-      up.title = "上へ移動";
-      down.title = "下へ移動";
-      up.onclick = () => {
-        group.previousElementSibling.before(group);
-        updatePlanControls();
-        (up.disabled ? down : up).focus();
-      };
-      down.onclick = () => {
-        group.nextElementSibling.after(group);
-        updatePlanControls();
-        (down.disabled ? up : down).focus();
-      };
-      remove.onclick = () => {
-        group.remove();
-        updatePlanControls();
-        add.focus();
-      };
-      actions.append(up, down, remove);
-      heading.append(node("span", "plan-number"), actions);
-      group.append(heading, ...jobFields.map(field));
-      plans.append(group);
-      updatePlanControls();
-    }
-    add.onclick = addPlan;
-    container.append(add);
-    addPlan();
+    addJobPlanEditor(container);
   });
 }
 
