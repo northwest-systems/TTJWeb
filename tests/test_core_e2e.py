@@ -267,11 +267,14 @@ class RealCoreE2ETests(unittest.TestCase):
         rejected, _ = self.call_api("status.set", {"id": job2["record"]["id"], "revision": job2["revision"],
                                                     "status": "completed", "result": "  "})
         self.assertEqual(rejected, 422)
-        self.call_ok("status.set", {"id": job2["record"]["id"], "revision": job2["revision"], "status": "completed", "result": "J2 ok"})
+        completed = self.call_ok("status.set", {"id": job2["record"]["id"], "revision": job2["revision"], "status": "completed"})
+        self.assertEqual(completed["record"]["status"], "completed")
+        self.assertNotIn("result", completed["record"])
 
         psnap = self.call_ok("project.snapshot", {"id": pj_id})
         tsk_now = psnap["tasks"][0]["task"]
-        self.call_ok("status.set", {"id": tsk_id, "revision": tsk_now["revision"], "status": "completed", "result": "Task ok"})
+        completed_task = self.call_ok("status.set", {"id": tsk_id, "revision": tsk_now["revision"], "status": "completed"})
+        self.assertEqual(completed_task["record"]["status"], "completed")
 
         # Knowledge CRUD & supersede
         kn1 = self.call_ok("knowledge.create", {"parent": pj_id, "record": {"content": "方針1\n根拠1"}, "reason": "add"})

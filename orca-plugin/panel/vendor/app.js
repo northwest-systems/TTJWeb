@@ -2400,7 +2400,7 @@ function renderTaskModal(taskId) {
   completeBtn.type = "button";
   completeBtn.disabled = isEnd || readOnly;
   if (readOnly) completeBtn.title = READ_ONLY_TIP;
-  completeBtn.onclick = () => openCompletionDialog(task, "Task");
+  completeBtn.onclick = () => setTaskStatus(task, completeBtn, "completed", "Taskを完了しました");
 
   const cancelBtn = node("button", "btn danger sm", "Taskを中止");
   cancelBtn.type = "button";
@@ -3420,9 +3420,18 @@ function render() {
 /* ================================
    Form Dialogs & Full CRUD Flows
    ================================ */
+function formLabel(text) {
+  const label = node("span", "form-label", text);
+  const required = node("span", "required-label", "必須");
+  required.setAttribute("aria-hidden", "true");
+  label.append(required);
+  return label;
+}
+
 function field(definition) {
   if (definition.type === "icon-select") return buildIconSelect(definition);
-  const label = node("label", definition.type === "checkbox" ? "check-field" : "", definition.label);
+  const label = node("label", definition.type === "checkbox" ? "check-field" : "");
+  label.append(formLabel(definition.label));
   let input;
   if (definition.type === "select") {
     input = document.createElement("select");
@@ -3602,8 +3611,9 @@ function openCustomIconDialog(existingKey = null) {
     isEdit ? "カスタムアイコンキーを編集" : "カスタムアイコンキーを追加",
     [
       {
-        name: "icon_key",        required: true,
-        label: "キー名（必須・英数字と . - _ のみ）",
+        name: "icon_key",
+        required: true,
+        label: "キー名（英数字と . - _ のみ）",
         value: isEdit ? existingKey : "",
         placeholder: "例：custom.deploy",
       },
@@ -3808,7 +3818,7 @@ function openDeleteCustomIconDialog(key) {
 /* --- Task CRUD --- */
 function openNewTaskDialog() {
   openDialog("Taskを追加", [
-    { name: "title", required: true, label: "題名（必須）", placeholder: "作業を識別する題名" },
+    { name: "title", required: true, label: "題名", placeholder: "作業を識別する題名" },
     { name: "summary", label: "カード補足メモ（任意・1行）", required: false, placeholder: "省略可：カード下段に表示する短い補足" },
     { name: "criteria", required: true, label: "完了条件（1行に1つ）", type: "textarea" },
     { name: "deadline", label: "期限（任意・例: 2026-12-31 18:00 または RFC3339）", required: false, placeholder: "2026-12-31 18:00" },
@@ -3832,7 +3842,7 @@ function openNewTaskDialog() {
 function openEditTaskDialog(task) {
   const rec = task.record;
   openDialog("Taskを編集", [
-    { name: "title", required: true, label: "題名（必須）", value: recordTitle(rec), placeholder: "作業を識別する題名" },
+    { name: "title", required: true, label: "題名", value: recordTitle(rec), placeholder: "作業を識別する題名" },
     { name: "summary", label: "カード補足メモ（任意・1行）", required: false, value: task.display?.summary || "", placeholder: "省略可：カード下段に表示する短い補足" },
     { name: "criteria", required: true, label: "完了条件（1行に1つ）", type: "textarea", value: (rec.criteria || []).join("\n") },
     { name: "deadline", label: "期限（空欄で解除・例: 2026-12-31 18:00）", required: false, value: rec.deadline || "" },
@@ -4058,7 +4068,7 @@ function buildDependsEditor(initialIds = [], excludeTicketId = null) {
 
 function jobPlanFields() {
   return [
-    { name: "job-title", required: true, label: "題名（必須）", placeholder: "作業を識別する題名" },
+    { name: "job-title", required: true, label: "題名", placeholder: "作業を識別する題名" },
     { name: "job-icon", label: "アイコンキー", type: "icon-select", value: "job", options: allJobIconOptions(state.customIcons) },
     { name: "job-instructions", label: "手順（任意）", type: "textarea", required: false },
     { name: "job-criteria", required: true, label: "Jobの完了条件（1行に1つ）", type: "textarea" },
@@ -4127,7 +4137,8 @@ function openNewTicketDialog(preferredTaskId = null) {
 
   openDialog("Ticketを追加", [
     {
-      name: "task_id",      required: true,
+      name: "task_id",
+      required: true,
       label: "所属Task",
       type: "select",
       value: defaultTaskId,
@@ -4136,7 +4147,7 @@ function openNewTicketDialog(preferredTaskId = null) {
         label: recordTitle(entry.task.record),
       })),
     },
-    { name: "title", required: true, label: "題名（必須）", placeholder: "作業を識別する題名" },
+    { name: "title", required: true, label: "題名", placeholder: "作業を識別する題名" },
     { name: "summary", label: "カード補足メモ（任意・1行）", required: false, placeholder: "省略可：カード下段に表示する短い補足" },
     { name: "resume", label: "再開条件（任意）", required: false, placeholder: "待機・保留から再開する条件" },
   ], async (values, formEl) => {
@@ -4175,18 +4186,18 @@ function openNewTicketDialog(preferredTaskId = null) {
     showToast(createdWorker ? "Ticketを追加しました（Workerを自動作成）" : "Ticketを追加しました");
   }, "確定", container => {
     const assigneeBox = node("div", "assignee-box");
-    const workerLabel = node("label", "", "担当 Worker");
+    const workerLabel = node("label");
     workerSelectEl = document.createElement("select");
     workerSelectEl.name = "worker_choice";
     workerSelectEl.required = true;
-    workerLabel.append(workerSelectEl);
+    workerLabel.append(formLabel("担当 Worker"), workerSelectEl);
 
-    newWorkerWrapEl = node("label", "assignee-new-worker", "新しい Worker の名前（必須）");
+    newWorkerWrapEl = node("label", "assignee-new-worker");
     newWorkerInputEl = document.createElement("input");
     newWorkerInputEl.type = "text";
     newWorkerInputEl.name = "new_worker_name";
     newWorkerInputEl.placeholder = "例：ローカル作業者";
-    newWorkerWrapEl.append(newWorkerInputEl);
+    newWorkerWrapEl.append(formLabel("新しい Worker の名前"), newWorkerInputEl);
 
     assigneeBox.append(workerLabel, newWorkerWrapEl);
     workerSelectEl.addEventListener("change", () => populateWorkerOptions(workerSelectEl.value));
@@ -4376,7 +4387,6 @@ function openJobStatusDialog(job, statuses) {
       label: mustResolve(value) ? `制約を解除して${STATUS_LABELS[value]}にする` : STATUS_LABELS[value],
     })) },
     { name: "reason", label: "中止理由", type: "textarea" },
-    { name: "result", label: "確認した成果・結果", type: "textarea" },
   ], async values => {
     const status = values.status;
     const params = {
@@ -4387,45 +4397,33 @@ function openJobStatusDialog(job, statuses) {
     if (source === "paused" && status !== "canceled") params.release = true;
     if (mustResolve(status)) params.resolved = true;
     if (status === "canceled") params.reason = requireText(values.reason, "中止理由");
-    if (status === "completed") params.result = requireText(values.result, "確認した成果・結果");
     await perform("status.set", params);
     showToast("Jobの状態を更新しました");
   }, "確定", fields => {
     const select = fields.querySelector('[name="status"]');
+    const reason = fields.querySelector('[name="reason"]');
     const updateFields = () => {
-      for (const [name, visible] of [
-        ["reason", select.value === "canceled"],
-        ["result", select.value === "completed"],
-      ]) {
-        const input = fields.querySelector(`[name="${name}"]`);
-        input.closest("label").hidden = !visible;
-        input.required = visible;
-      }
+      reason.required = select.value === "canceled";
+      reason.closest("label").hidden = !reason.required;
     };
     select.onchange = updateFields;
     updateFields();
   });
 }
 
-function openCompletionDialog(row, label) {
-  openDialog(label + "を完了", [
-    { name: "result", required: true, label: "確認した成果・結果", type: "textarea", placeholder: "達成条件をどのように確認したか記入してください" },
-  ], async values => {
-    const result = requireText(values.result, "確認した成果・結果");
-    await perform("status.set", { id: row.record.id, revision: row.revision, status: "completed", result });
-    showToast(`${label}を完了しました`);
-  }, "完了を記録");
-}
-
-async function setTaskPaused(task, button) {
+function setTaskPaused(task, button) {
   const release = task.record.status === "paused";
   const target = release
     ? task.constraints?.blocked ? "blocked" : task.constraints?.waiting ? "waiting" : task.started ? "doing" : "todo"
     : "paused";
+  return setTaskStatus(task, button, target, release ? "保留を解除しました" : "Taskを保留にしました", release);
+}
+
+async function setTaskStatus(task, button, status, message, release = false) {
   button.disabled = true;
   try {
-    await perform("status.set", { id: task.record.id, revision: task.revision, status: target, release });
-    showToast(release ? "保留を解除しました" : "Taskを保留にしました");
+    await perform("status.set", { id: task.record.id, revision: task.revision, status, release });
+    showToast(message);
   } catch (error) {
     showError(error);
   } finally {

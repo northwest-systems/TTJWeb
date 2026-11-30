@@ -2016,6 +2016,16 @@ dialog[open] {
   color: var(--muted);
 }
 
+.required-label {
+  display: none;
+  margin-inline-start: 0.5em;
+  color: var(--danger);
+}
+
+.form-fields label:has(> :required) > .form-label > .required-label {
+  display: inline;
+}
+
 .icon-select-summary {
   display: flex;
   width: 100%;
