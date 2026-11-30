@@ -2390,12 +2390,6 @@ function renderTaskModal(taskId) {
 
   // Task Actions
   const actions = node("div", "modal-actions");
-  const editAction = node("button", "btn secondary sm", "編集");
-  editAction.type = "button";
-  editAction.disabled = isEnd || readOnly;
-  if (readOnly) editAction.title = READ_ONLY_TIP;
-  editAction.onclick = () => openEditTaskDialog(task);
-
   const pauseBtn = node("button", "btn secondary sm", record.status === "paused" ? "保留を解除" : "保留");
   pauseBtn.type = "button";
   pauseBtn.disabled = isEnd || readOnly;
@@ -2414,7 +2408,7 @@ function renderTaskModal(taskId) {
   if (readOnly) cancelBtn.title = READ_ONLY_TIP;
   cancelBtn.onclick = () => openCancelTaskDialog(task);
 
-  actions.append(editAction, pauseBtn, completeBtn, cancelBtn);
+  actions.append(pauseBtn, completeBtn, cancelBtn);
   sections.push(detailSection("操作", actions));
 
   // Delete & Purge footer
@@ -2636,7 +2630,7 @@ function renderTicketModal(ticketId) {
     sections.push(detailSection("先行Ticket", depList));
   }
 
-  // Footer actions (Watch command + Edit + Cancel / Delete Ticket)
+  // Footer actions
   const footerBar = node("div", "modal-footer-bar");
   const leftFooter = node("div", "modal-actions");
   const watchBtn = node("button", "btn secondary sm", "端末監視コマンドをコピー");
@@ -2645,13 +2639,7 @@ function renderTicketModal(ticketId) {
     const command = `${state.config.watch_prefix} watch ${record.id} --osc7501`;
     copyText(command, "端末監視コマンドをコピーしました");
   };
-  const editFooterBtn = node("button", "btn secondary sm", "編集");
-  editFooterBtn.type = "button";
-  editFooterBtn.disabled = isEnd || readOnly;
-  if (readOnly) editFooterBtn.title = READ_ONLY_TIP;
-  editFooterBtn.onclick = () => openEditTicketDialog(ticket);
   if (state.config.watch_prefix) leftFooter.append(watchBtn);
-  leftFooter.append(editFooterBtn);
 
   const rightFooter = node("div", "modal-actions");
   if (!isEnd) {
@@ -3843,13 +3831,11 @@ function openNewTaskDialog() {
 
 function openEditTaskDialog(task) {
   const rec = task.record;
-  const criteriaChanged = criteria => JSON.stringify(criteria) !== JSON.stringify(rec.criteria || []);
   openDialog("Taskを編集", [
     { name: "title", required: true, label: "題名（必須）", value: recordTitle(rec), placeholder: "作業を識別する題名" },
     { name: "summary", label: "カード補足メモ（任意・1行）", required: false, value: task.display?.summary || "", placeholder: "省略可：カード下段に表示する短い補足" },
     { name: "criteria", required: true, label: "完了条件（1行に1つ）", type: "textarea", value: (rec.criteria || []).join("\n") },
     { name: "deadline", label: "期限（空欄で解除・例: 2026-12-31 18:00）", required: false, value: rec.deadline || "" },
-    { name: "reason", label: "完了条件の変更理由" },
   ], async values => {
     const title = requireText(values.title, "題名");
     const criteria = requireLines(values.criteria, "完了条件");
@@ -3863,20 +3849,10 @@ function openEditTaskDialog(task) {
       revision: task.revision,
       patch,
       display: { summary: values.summary.trim() },
-      reason: criteriaChanged(criteria) ? requireText(values.reason, "完了条件の変更理由") : undefined,
     };
     const updated = await perform("task.update", params);
     showToast(updated?.revision === task.revision ? "同じ内容のため変更はありませんでした" : "Taskを更新しました");
-  }, "保存", fields => {
-    const criteria = fields.querySelector('[name="criteria"]');
-    const reason = fields.querySelector('[name="reason"]');
-    const updateReason = () => {
-      reason.required = criteriaChanged(lines(criteria.value));
-      reason.closest("label").hidden = !reason.required;
-    };
-    criteria.addEventListener("input", updateReason);
-    updateReason();
-  });
+  }, "保存");
 }
 
 function openCancelTaskDialog(task) {
