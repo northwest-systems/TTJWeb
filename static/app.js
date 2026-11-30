@@ -4,7 +4,6 @@ import {
   normalizeTreeDirection,
   WORK_STATUSES,
   STATUS_LABELS,
-  KIND_LABELS,
   KNOWLEDGE_STATUS_LABELS,
   TIME_ZONES,
   DEFAULT_ICONS,
@@ -2125,7 +2124,7 @@ function renderTimeline() {
 
   const scroll = node("div", "timeline-scroll");
   if (!allEvents.length) {
-    scroll.append(node("p", "empty-overview", "Task・Ticket の履歴はまだありません。"));
+    scroll.append(node("p", "empty-overview", "Job の状態変更はまだありません。"));
     $("view-content").replaceChildren(scroll);
     return;
   }
@@ -2147,57 +2146,19 @@ function renderTimeline() {
   for (const event of events) {
     if (event.dateLabel !== currentDate) {
       currentDate = event.dateLabel;
-      scroll.append(node("p", "timeline-date", currentDate));
+      const dateText = event.zoneLabel ? `${currentDate} · ${event.zoneLabel}` : currentDate;
+      scroll.append(node("p", "timeline-date", dateText));
     }
-    const navigable = event.navigable;
-    const rowEl = node("div", "timeline-row" + (navigable ? " clickable" : ""));
-    if (navigable) {
-      rowEl.setAttribute("role", "button");
-      rowEl.tabIndex = 0;
-    }
-    if (event.target) rowEl.dataset.target = event.target;
-    if (event.kind) rowEl.dataset.kind = event.kind;
-
-    const main = node("div", "timeline-row-main");
-    const top = node("div", "timeline-row-top");
-    const titleEl = node("span", "timeline-row-title", event.title);
-    titleEl.title = `${event.title} · ${event.target}`;
-    top.append(node("span", "timeline-kind", KIND_LABELS[event.kind]), titleEl);
-    if (event.status) top.append(statusBadge(event.status));
-
-    const actions = node("ul", "timeline-actions");
-    for (const action of event.actions) {
-      const entry = node("li");
-      if (action.jobTitle) {
-        entry.append(node("strong", "", action.jobTitle), document.createTextNode(" · "));
-      }
-      entry.append(document.createTextNode(action.label));
-      if (action.result) entry.append(document.createTextNode(` · ${action.result}`));
-      actions.append(entry);
-    }
-    const time = node("time", "timeline-time", event.timeLabel);
-    if (event.timestamp) time.dateTime = event.timestamp;
-    time.title = event.fullLabel;
-    main.append(top, actions);
-    if (event.reason) main.append(node("div", "timeline-row-meta", event.reason));
-    rowEl.append(time, main);
-    if (navigable) {
-      rowEl.append(node("span", "row-chevron", "›"));
-      const activate = () => {
-        if (event.ticketId) {
-          openTicketDetail(event.taskId, event.ticketId);
-        } else {
-          openTaskDetail(event.taskId);
-        }
-      };
-      rowEl.addEventListener("click", activate);
-      rowEl.addEventListener("keydown", e => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          activate();
-        }
-      });
-    }
+    const rowEl = node("button", "timeline-row");
+    rowEl.type = "button";
+    rowEl.dataset.target = event.ticketId;
+    rowEl.title = `${event.title} · ${event.jobTitle} · ${event.fullLabel}`;
+    rowEl.append(
+      node("span", "timeline-ticket-title", event.title),
+      node("span", "timeline-job-title", event.jobTitle),
+      statusBadge(event.status),
+    );
+    rowEl.onclick = () => openTicketDetail(event.taskId, event.ticketId);
     scroll.append(rowEl);
   }
 
@@ -2548,6 +2509,14 @@ function renderTicketModal(ticketId) {
     jobList.append(rowEl);
   }
   sections.push(detailSection("Job一覧 · 上から順に実行", jobList));
+  if (!isEnd && !record.appended && isCurrentProtocol()) {
+    const append = node("button", "btn secondary sm", "末尾にJobを追加");
+    append.type = "button";
+    append.disabled = readOnly;
+    if (readOnly) append.title = READ_ONLY_TIP;
+    append.onclick = () => openAppendJobDialog(ticket);
+    jobList.append(append);
+  }
 
   // Current Job and Run controls
   if (liveJob && isLegacy()) {
@@ -2584,41 +2553,29 @@ function renderTicketModal(ticketId) {
       || ["paused", "blocked"].includes(record.status)
       || ["paused", "blocked"].includes(liveJob.record.status)
       || liveRun?.constraints?.stop_requested;
-    const runStatus = active ? "Run実行中" : liveRun ? "Run終了" : "Run未記録";
-    runCard.append(node("p", "detail-text", held ? "停止・保留の状態を確認してください。" : runStatus));
+    const runPrepared = liveJob.record.run === true;
+    const runStatus = active ? "Run実行中" : liveRun ? "Run終了" : "Run未開始";
+    if (held || runPrepared) {
+      runCard.append(node("p", "detail-text", held ? "停止・保留の状態を確認してください。" : runStatus));
+    }
 
     const execActions = node("div", "modal-actions");
-    const startJobBtn = node("button", "btn secondary sm", "Jobを開始");
-    startJobBtn.type = "button";
-    startJobBtn.disabled = readOnly || active || held || liveJob.record.status !== "todo" || !["todo", "doing"].includes(record.status);
-    if (readOnly) startJobBtn.title = READ_ONLY_TIP;
-    startJobBtn.onclick = () => perform("status.set", {
-      id: liveJob.record.id,
-      revision: liveJob.revision,
-      status: "doing",
-      reason: "Jobを開始する",
-    }).catch(showError);
+    const statusAction = createJobStatusButton(liveJob, liveRun);
+    if (statusAction) execActions.append(statusAction);
+    if (runPrepared) {
+      const startBtn = node("button", "btn primary sm", "Runを開始");
+      startBtn.type = "button";
+      startBtn.disabled = readOnly || active || held || !["todo", "doing"].includes(liveJob.record.status) || !["todo", "doing"].includes(record.status);
+      if (readOnly) startBtn.title = READ_ONLY_TIP;
+      startBtn.onclick = () => startRunFlow(liveDetail, ticketId, startBtn);
 
-    const startBtn = node("button", "btn primary sm", "Runを開始");
-    startBtn.type = "button";
-    startBtn.disabled = readOnly || active || held || !["todo", "doing"].includes(liveJob.record.status) || !["todo", "doing"].includes(record.status);
-    if (readOnly) startBtn.title = READ_ONLY_TIP;
-    startBtn.onclick = () => startRunFlow(liveDetail, ticketId, startBtn);
-
-    const finishBtn = node("button", "btn secondary sm", "Runを終了");
-    finishBtn.type = "button";
-    finishBtn.disabled = readOnly || !active;
-    if (readOnly) finishBtn.title = READ_ONLY_TIP;
-    finishBtn.onclick = () => openFinishRunDialog(liveRun, ticketId);
-
-    const completeJobBtn = node("button", "btn secondary sm", "Jobを完了");
-    completeJobBtn.type = "button";
-    completeJobBtn.disabled = readOnly || active || !liveJob.started || !["doing", "waiting"].includes(liveJob.record.status);
-    if (readOnly) completeJobBtn.title = READ_ONLY_TIP;
-    completeJobBtn.onclick = () => openCompletionDialog(liveJob, "Job");
-
-    if (isCurrentProtocol()) execActions.append(startJobBtn);
-    execActions.append(startBtn, finishBtn, completeJobBtn);
+      const finishBtn = node("button", "btn secondary sm", "Runを終了");
+      finishBtn.type = "button";
+      finishBtn.disabled = readOnly || !active;
+      if (readOnly) finishBtn.title = READ_ONLY_TIP;
+      finishBtn.onclick = () => openFinishRunDialog(liveRun, ticketId);
+      execActions.append(startBtn, finishBtn);
+    }
     runCard.append(execActions);
 
     sections.push(detailSection("現在Jobの実行", runCard));
@@ -2742,6 +2699,16 @@ function renderJobModal(jobId) {
 
   const sections = [];
 
+  const currentJob = found?.ticketEntry.jobs.find(candidate => !terminal(candidate));
+  if (liveJob && currentJob?.record.id === jobId) {
+    const statusAction = createJobStatusButton(liveJob, liveDetail.run);
+    if (statusAction) {
+      const actions = node("div", "modal-actions");
+      actions.append(statusAction);
+      sections.push(actions);
+    }
+  }
+
   if (job.display?.summary) {
     sections.push(detailSection("補足メモ", node("p", "detail-text", job.display.summary)));
   }
@@ -2793,7 +2760,7 @@ function renderJobModal(jobId) {
       runList.append(item);
     }
     sections.push(detailSection(`実行履歴（${runs.length}件）`, runList));
-  } else if (!isLegacy() || liveDetail) {
+  } else if (record.run === true) {
     sections.push(detailSection("実行履歴", node("p", "detail-text", "まだ実行履歴はありません。")));
   }
 
@@ -4057,6 +4024,43 @@ function buildDependsEditor(initialIds = [], excludeTicketId = null) {
   return editor;
 }
 
+function jobPlanFields() {
+  return [
+    { name: "job-title", label: "題名（必須）", placeholder: "作業を識別する題名" },
+    { name: "job-icon", label: "アイコンキー", type: "select", value: "job", options: allJobIconOptions(state.customIcons) },
+    { name: "job-instructions", label: "手順（任意）", type: "textarea", required: false },
+    { name: "job-criteria", label: "Jobの完了条件（1行に1つ）", type: "textarea" },
+    { name: "job-run", label: "Runを使う", type: "checkbox", required: false },
+  ];
+}
+
+function jobPlan(group, label) {
+  const get = fieldName => group.querySelector(`[name="job-${fieldName}"]`);
+  const record = {
+    title: requireText(get("title").value, `${label}の題名`),
+    criteria: requireLines(get("criteria").value, `${label}の完了条件`),
+  };
+  const instructions = get("instructions").value.trim();
+  if (instructions) record.instructions = instructions;
+  if (get("run").checked) record.run = true;
+  return { record, display: { icon: get("icon").value || "job" } };
+}
+
+function openAppendJobDialog(ticket) {
+  openDialog("末尾にJobを追加", [
+    ...jobPlanFields(),
+    { name: "reason", label: "追加理由", type: "textarea" },
+  ], async (values, form) => {
+    await perform("job.create", {
+      parent: ticket.record.id,
+      revision: ticket.revision,
+      reason: requireText(values.reason, "追加理由"),
+      ...jobPlan(form, "追加するJob"),
+    });
+    showToast("Jobを末尾に追加しました");
+  }, "追加", fields => fields.prepend(node("p", "helper", "追加できるのは Ticket ごとに1件です。")));
+}
+
 function openNewTicketDialog(preferredTaskId = null) {
   const availableTasks = nonTerminalTasks();
   if (!availableTasks.length) {
@@ -4109,18 +4113,9 @@ function openNewTicketDialog(preferredTaskId = null) {
     { name: "resume", label: "再開条件（任意）", required: false, placeholder: "待機・保留から再開する条件" },
   ], async (values, formEl) => {
     const ticketTitle = requireText(values.title, "Ticketの題名");
-    const jobs = [...formEl.querySelectorAll("[data-job-plan]")].map((group, idx) => {
-      const iconValue = group.querySelector('[name="job-icon"]').value || "job";
-      const instructionsValue = group.querySelector('[name="job-instructions"]').value.trim();
-      const jobTitle = requireText(group.querySelector('[name="job-title"]').value, `Job ${idx + 1} の題名`);
-      const jobCriteria = requireLines(group.querySelector('[name="job-criteria"]').value, `Job ${idx + 1} の完了条件`);
-      const jobRecord = {
-        title: jobTitle,
-        criteria: jobCriteria,
-        display: { icon: iconValue },
-      };
-      if (instructionsValue) jobRecord.instructions = instructionsValue;
-      return jobRecord;
+    const jobs = [...formEl.querySelectorAll("[data-job-plan]")].map((group, index) => {
+      const { record, display } = jobPlan(group, `Job ${index + 1}`);
+      return { ...record, display };
     });
 
     let workerId = values.worker_choice || "__new__";
@@ -4181,7 +4176,7 @@ function openNewTicketDialog(preferredTaskId = null) {
     container.append(node("p", "helper", "Jobは上から順に進めます。各Jobのアイコンキーを指定できます。"), plans);
     const add = node("button", "btn secondary sm", "Jobを追加");
     add.type = "button";
-    const iconOptions = allJobIconOptions(state.customIcons);
+    const jobFields = jobPlanFields();
     function updatePlanControls() {
       const count = plans.children.length;
       for (const [index, group] of [...plans.children].entries()) {
@@ -4227,13 +4222,7 @@ function openNewTicketDialog(preferredTaskId = null) {
       };
       actions.append(up, down, remove);
       heading.append(node("span", "plan-number"), actions);
-      group.append(
-        heading,
-        field({ name: "job-title", label: "題名（必須）", placeholder: "作業を識別する題名" }),
-        field({ name: "job-icon", label: "アイコンキー", type: "select", value: "job", options: iconOptions }),
-        field({ name: "job-instructions", label: "手順（任意）", type: "textarea", required: false }),
-        field({ name: "job-criteria", label: "Jobの完了条件（1行に1つ）", type: "textarea" }),
-      );
+      group.append(heading, ...jobFields.map(field));
       plans.append(group);
       updatePlanControls();
     }
@@ -4293,7 +4282,7 @@ function openEditTicketDialog(ticket) {
     const fixedBox = node("div", "fixed-plan-box");
     fixedBox.append(
       node("strong", "", recordTitle(rec)),
-      node("small", "", "目標・担当・Job構成は作成後に固定されます。"),
+      node("small", "", "題名・担当・既存 Job の順序は作成後に固定されます。"),
     );
     container.prepend(fixedBox);
 
@@ -4325,6 +4314,70 @@ function openDeleteTicketDialog(ticket) {
 }
 
 /* --- Status & Run Dialogs --- */
+function createJobStatusButton(job, run) {
+  const resume = job.started ? "doing" : "todo";
+  const targets = {
+    todo: ["doing", "waiting", "paused", "blocked", "canceled"],
+    doing: ["completed", "waiting", "paused", "blocked", "canceled"],
+    waiting: [resume, "completed", "paused", "blocked", "canceled"],
+    paused: [resume, "waiting", "blocked", "canceled"],
+    blocked: [resume, "waiting", "paused", "canceled"],
+  }[job.record.status] || [];
+  const available = targets.filter(status => status !== "completed" || (job.started && !run?.active));
+  if (!available.length) return null;
+
+  const button = node("button", "btn secondary sm", "Jobの状態を変更");
+  button.type = "button";
+  button.disabled = isReadOnly();
+  if (button.disabled) button.title = READ_ONLY_TIP;
+  button.onclick = () => openJobStatusDialog(job, available);
+  return button;
+}
+
+function openJobStatusDialog(job, statuses) {
+  const source = job.record.status;
+  const mustResolve = status => (["waiting", "paused", "blocked"].includes(source)
+    && ["todo", "doing", "completed"].includes(status)) || (source === "blocked" && status === "waiting");
+  openDialog("Jobの状態を変更", [
+    { name: "status", label: "変更後の状態", type: "select", options: statuses.map(value => ({ value, label: STATUS_LABELS[value] })) },
+    { name: "reason", label: "変更理由", type: "textarea" },
+    { name: "resolved", label: "待機や障害が解消し、再開条件を満たしていることを確認しました", type: "checkbox" },
+    { name: "result", label: "確認した成果・結果", type: "textarea" },
+    { name: "verified", label: "達成条件をすべて確認しました", type: "checkbox" },
+  ], async values => {
+    const status = values.status;
+    const params = {
+      id: job.record.id,
+      revision: job.revision,
+      status,
+      reason: requireText(values.reason, "変更理由"),
+    };
+    if (source === "paused" && status !== "canceled") params.release = true;
+    if (mustResolve(status)) params.resolved = Boolean(values.resolved);
+    if (status === "completed") {
+      params.criteria_met = Boolean(values.verified);
+      params.result = requireText(values.result, "確認した成果・結果");
+    }
+    await perform("status.set", params);
+    showToast("Jobの状態を更新しました");
+  }, "確定", fields => {
+    const select = fields.querySelector('[name="status"]');
+    const updateFields = () => {
+      for (const [name, visible] of [
+        ["resolved", mustResolve(select.value)],
+        ["result", select.value === "completed"],
+        ["verified", select.value === "completed"],
+      ]) {
+        const input = fields.querySelector(`[name="${name}"]`);
+        input.closest("label").hidden = !visible;
+        input.required = visible;
+      }
+    };
+    select.onchange = updateFields;
+    updateFields();
+  });
+}
+
 function openCompletionDialog(row, label) {
   openDialog(label + "を完了", [
     { name: "result", label: "確認した成果・結果", type: "textarea", placeholder: "達成条件をどのように確認したか記入してください" },

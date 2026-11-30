@@ -203,7 +203,7 @@ class RealCoreE2ETests(unittest.TestCase):
                     "worker_id": w1["record"]["id"],
                     "title": "E2E Ticket",
                     "jobs": [
-                        {"title": "Job 1", "criteria": ["J1完了"], "display": {"icon": "edit"}},
+                        {"title": "Job 1", "criteria": ["J1完了"], "run": True, "display": {"icon": "edit"}},
                         {"title": "Job 2", "criteria": ["J2完了"], "display": {"icon": "test"}},
                     ],
                 },

@@ -1589,97 +1589,46 @@ select:focus-visible {
 }
 
 .timeline-row {
-  display: flex;
-  align-items: flex-start;
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto;
+  align-items: center;
   gap: 10px;
   width: 100%;
-  min-height: 58px;
+  min-height: 36px;
   flex: none;
-  padding: 8px 12px;
+  padding: 6px 12px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 3px;
-  min-width: 0;
-  box-sizing: border-box;
-}
-
-.timeline-row .status-badge {
-  flex: none;
-  white-space: nowrap;
-}
-
-.timeline-time {
-  flex: none;
-  align-self: flex-start;
-  padding-top: 3px;
-  color: var(--muted);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-
-.timeline-row.clickable {
+  color: var(--fg);
+  font-size: 12px;
+  text-align: left;
   cursor: pointer;
-  transition: background 0.12s, border-color 0.12s;
 }
 
-:where(:root:not([data-terminal-browser])) .timeline-row.clickable:hover {
+:where(:root:not([data-terminal-browser])) .timeline-row:hover {
   background: var(--hover);
   border-color: var(--accent);
 }
 
-.timeline-row-main {
-  flex: 1 1 auto;
+.timeline-ticket-title,
+.timeline-job-title {
   min-width: 0;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 4px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
-.timeline-row-top {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
+.timeline-ticket-title {
+  font-weight: 700;
 }
 
-.timeline-row-title {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-size: 12.5px;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-
-.timeline-actions {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-
-.timeline-actions li + li {
-  margin-top: 2px;
-}
-
-.timeline-row-meta {
-  font-size: 10.5px;
+.timeline-job-title {
   color: var(--muted);
-  overflow-wrap: anywhere;
 }
 
-.timeline-kind {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  height: 18px;
-  line-height: 18px;
-  font-size: 10px;
-  color: var(--muted);
-  background: var(--raised);
-  padding: 0 6px;
-  border-radius: 3px;
+.timeline-row .status-badge {
+  white-space: nowrap;
 }
 
 /* ================================

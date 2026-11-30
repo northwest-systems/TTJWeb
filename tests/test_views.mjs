@@ -503,63 +503,70 @@ test("kanban groups tickets by TTJ status, keeps empty columns visible, and reso
   assert.equal(sparseColumns.find(col => col.key === "canceled").cards.length, 0);
 });
 
-test("timeline groups Job and Run actions under the Ticket with its status at the operation", () => {
-  const timestamp = "2026-11-24T12:00:00Z";
-  const result = timelineRows({
-    ...snapshot,
-    timeline: [
-      { id: 7, target: "tkt-1", event: "status.changed", timestamp, from: row("tkt-1", "Ticket 1", { status: "doing" }), to: row("tkt-1", "Ticket 1", { status: "completed" }) },
-      { id: 3, operation: "start", target: "run-1", event: "run.started", timestamp },
-      { id: 5, target: "run-1", event: "run.finished", reason: "TTJWeb: run.finish", timestamp, to: { record: { result: "動作確認済み" } } },
-      { id: 1, operation: "start", target: "job-1", event: "status.changed", timestamp, from: row("job-1", "Job 1"), to: row("job-1", "Job 1", { status: "doing" }) },
-      { id: 2, operation: "start", target: "tkt-1", event: "status.changed", timestamp, from: row("tkt-1", "Ticket 1"), to: row("tkt-1", "Ticket 1", { status: "doing" }) },
-      { id: 4, target: "run-1", event: "run.progress_changed", timestamp, to: { progress: { percent: 37, message: "確認中" } } },
-      { id: 6, target: "tsk-1", event: "record.updated", timestamp, to: row("tsk-1", "Task", { status: "doing" }) },
-      { id: 8, target: "knw-1", kind: "knowledge", event: "record.updated", timestamp },
-      { id: 9, target: "prj-1", kind: "project", event: "record.updated", timestamp },
-      { id: 10, target: "wkr-1", kind: "worker", event: "record.updated", timestamp },
-    ],
-  });
-  assert.deepEqual(result.map(({ id, kind, target, status }) => [id, kind, target, status]), [
-    [7, "ticket", "tkt-1", "completed"],
-    [6, "task", "tsk-1", "doing"],
-    [5, "ticket", "tkt-1", "doing"],
-    [3, "ticket", "tkt-1", "doing"],
-  ]);
-  assert.equal(result[2].title, "Ticket 1");
-  assert.equal(result[2].ticketId, "tkt-1");
-  assert.equal(result[2].actions[0].jobTitle, "Job 1");
-  assert.equal(result[2].actions[0].result, "動作確認済み");
-  assert.equal(result[2].reason, undefined);
-  assert.deepEqual(result[3].actions.map(action => [action.jobTitle, action.label]), [
-    ["Job 1", "未着手 → 作業中"],
-    ["", "未着手 → 作業中"],
-    ["Job 1", "実行開始"],
-  ]);
+const jobChange = (id, target, before, after, extra = {}) => ({
+  id, target, event: "status.changed", timestamp: "2026-11-29T14:18:50.2898022Z",
+  from: { record: { status: before } }, to: { record: { status: after } }, ...extra,
 });
 
-test("timeline retains archived Ticket actions when ownership can be recovered from history", () => {
-  const timestamp = "2026-11-24T12:00:00Z";
-  const archivedJob = row("job-old", "削除済みの作業");
-  const result = timelineRows({
+test("timeline replaces a Ticket row as its current Job moves through the plan", () => {
+  const current = {
+    ...snapshot,
+    tasks: [{
+      task: row("tsk-1", "Task"),
+      tickets: [{
+        ticket: row("tkt-1", "Ticket 1", { status: "doing" }),
+        jobs: [row("job-1", "確認"), row("job-2", "検証")],
+      }],
+    }],
+    timeline: [],
+  };
+  const [first, second] = current.tasks[0].tickets[0].jobs;
+  current.timeline.push({ id: 1, target: "job-1", event: "record.created", to: first });
+  assert.deepEqual(timelineRows(current), []);
+  first.record.status = "doing";
+  current.timeline.push(jobChange(2, "job-1", "todo", "doing"));
+  current.timeline.push({ id: 3, target: "run-1", event: "run.finished", to: { record: { result: "succeeded" } } });
+  const visible = () => timelineRows(current).map(({ id, title, jobTitle, status }) => [id, title, jobTitle, status]);
+  assert.deepEqual(visible(), [[2, "Ticket 1", "確認", "doing"]]);
+
+  first.record.status = "completed";
+  current.timeline.push(jobChange(4, "job-1", "doing", "completed"));
+  assert.deepEqual(visible(), [[4, "Ticket 1", "確認", "completed"]]);
+
+  second.record.status = "doing";
+  current.timeline.push(jobChange(5, "job-2", "todo", "doing"));
+  assert.deepEqual(visible(), [[5, "Ticket 1", "検証", "doing"]]);
+});
+
+test("timeline uses the current Job before a cascade and excludes later work that was not current", () => {
+  const current = {
+    tasks: [{
+      task: row("tsk-1", "親 Task"),
+      tickets: [
+        {
+          ticket: row("tkt-1", "中止 Ticket", { status: "canceled" }),
+          jobs: [row("job-1", "現在の Job", { status: "canceled" }), row("job-2", "後続 Job", { status: "canceled" })],
+        },
+        {
+          ticket: row("tkt-2", "作業中 Ticket", { status: "doing" }),
+          jobs: [row("job-3", "現在の確認", { status: "doing" }), row("job-4", "後続の確認", { status: "blocked" })],
+        },
+      ],
+    }],
     timeline: [
-      { id: 1, operation: "plan", target: "tkt-old", event: "record.created", timestamp, to: row("tkt-old", "削除済みのチケット") },
-      { id: 2, operation: "plan", target: "job-old", event: "record.created", timestamp, to: archivedJob },
-      { id: 3, operation: "plan", target: "job-old", event: "record.updated", timestamp, from: archivedJob, to: { ...archivedJob, constraints: { order: 0 } } },
-      { id: 4, operation: "start", target: "job-old", event: "status.changed", timestamp, from: archivedJob, to: row("job-old", "削除済みの作業", { status: "doing" }) },
-      { id: 5, operation: "start", target: "run-old", event: "run.started", timestamp },
-      { id: 6, target: "run-old", event: "run.finished", timestamp, to: { record: { result: "確認済み" } } },
-      { id: 7, target: "job-unrelated", event: "status.changed", timestamp, to: row("job-unrelated", "所属不明", { status: "doing" }) },
+      jobChange(2, "job-3", "todo", "doing"),
+      jobChange(3, "job-4", "todo", "blocked"),
+      jobChange(4, "job-1", "doing", "canceled", { operation: "cancel" }),
+      jobChange(5, "job-2", "todo", "canceled", { operation: "cancel" }),
+      jobChange(6, "tsk-1", "todo", "doing"),
+      jobChange(7, "tkt-2", "todo", "doing"),
+      jobChange(8, "job-unknown", "todo", "doing"),
     ],
-  });
-  assert.deepEqual(result.map(({ id, title, navigable }) => [id, title, navigable]), [
-    [6, "削除済みのチケット", false],
-    [5, "削除済みのチケット", false],
-    [2, "削除済みのチケット", false],
+  };
+  assert.deepEqual(timelineRows(current).map(item => [item.id, item.ticketId, item.jobTitle, item.status]), [
+    [4, "tkt-1", "現在の Job", "canceled"],
+    [2, "tkt-2", "現在の確認", "doing"],
   ]);
-  assert.equal(result[0].actions[0].jobTitle, "削除済みの作業");
-  assert.equal(result[0].actions[0].result, "確認済み");
-  assert.deepEqual(result[2].actions.map(action => action.label), ["作成", "作成"]);
 });
 
 test("tree view label uses ツリー instead of キャンバス", () => {
@@ -613,7 +620,7 @@ test("formatTimestamp and timelineRows convert timestamps across JST, UTC, and l
   const tzSnap = {
     ...snapshot,
     timeline: [
-      { id: 10, target: "tkt-2", event: "status.changed", timestamp: iso, to: { record: { status: "doing" } } },
+      jobChange(10, "job-2", "todo", "doing", { timestamp: iso }),
     ],
   };
   const jstRows = timelineRows(tzSnap, { timeZone: "JST" });
@@ -622,6 +629,9 @@ test("formatTimestamp and timelineRows convert timestamps across JST, UTC, and l
   assert.equal(jstRows[0].timeLabel, "01:30");
   assert.equal(utcRows[0].dateLabel, "2026-11-24");
   assert.equal(utcRows[0].timeLabel, "16:30");
+  const sampleTime = timelineRows({ ...tzSnap, timeline: [jobChange(10, "job-2", "todo", "doing")] });
+  assert.equal(sampleTime[0].fullLabel, "2026-11-29 23:18:50 JST");
+  assert.equal(formatTimestamp("2026-11-29T23:18:50+09:00", "JST"), sampleTime[0].fullLabel);
 });
 
 test("canDeleteTask, canPurgeTask, and canDeleteProject enforce TTJCore lifecycle rules", () => {
@@ -862,191 +872,23 @@ test("parseDependsInput parses comma, space, newline, and full-width separators 
   assert.deepEqual(parseDependsInput(["tkt-a", " tkt-b ", "tkt-a"]), ["tkt-a", "tkt-b"]);
 });
 
-test("filterTimelineRows matches Ticket statuses and nested Job actions", () => {
-  const customIcons = {
-    "custom.deploy": { label: "デプロイ", src: "/icons/folder.svg", kind: "preset" },
-  };
-  const tlSnap = {
-    project: row("pj-tl", "Timeline PJ", { name: "Timeline PJ" }),
-    knowledge: [
-      row("knw-active", "", { content: "APIはHTTPS必須", basis: "セキュリティ方針", status: "active" }),
-    ],
-    tasks: [
-      {
-        task: row("tsk-active", "API開発", { status: "doing" }),
-        tickets: [
-          {
-            ticket: row("tkt-doing", "認証エンドポイント実装", { status: "doing", worker_id: "wkr-1" }),
-            jobs: [
-              row("job-edit", "コード実装", { status: "doing", runs: [{ id: "run-edit", active: true }] }, { icon: "edit" }),
-              row("job-deploy", "ステージング配備", { status: "todo" }, { icon: "custom.deploy" }),
-            ],
-          },
-          {
-            ticket: row("tkt-done", "完了済みの旧調査", { status: "completed", worker_id: "wkr-2" }),
-            jobs: [
-              row("job-search", "資料確認", { status: "completed", runs: [{ id: "run-search" }] }, { icon: "search" }),
-            ],
-          },
-        ],
-      },
-      {
-        task: row("tsk-paused", "保留中タスク", { status: "paused" }),
-        tickets: [
-          {
-            ticket: row("tkt-paused", "保留作業", { status: "paused", worker_id: "wkr-2" }),
-            jobs: [row("job-paused", "待機Job", { status: "paused" }, { icon: "review" })],
-          },
-        ],
-      },
-    ],
+test("timeline filters match the current Job's state, title, icon key, and Ticket's Worker", () => {
+  const current = {
+    ...richSnapshot,
     timeline: [
-      {
-        id: 1,
-        target: "tsk-active",
-        kind: "task",
-        event: "record.created",
-        timestamp: "2026-11-24T10:00:00Z",
-        actor: ["ttjweb"],
-        reason: "初期計画の登録",
-        to: { record: { id: "tsk-active", objective: "API開発", status: "todo" } },
-      },
-      {
-        id: 2,
-        target: "tkt-doing",
-        kind: "ticket",
-        event: "status.changed",
-        timestamp: "2026-11-24T10:05:00Z",
-        actor: ["ttjweb"],
-        reason: "実装開始",
-        from: { record: { status: "todo" } },
-        to: { record: { status: "doing", objective: "認証エンドポイント実装" } },
-      },
-      {
-        id: 3,
-        target: "run-edit",
-        kind: "run",
-        event: "run.finished",
-        timestamp: "2026-11-24T10:10:00Z",
-        actor: ["wkr-1", "ssn-1"],
-        to: { record: { id: "run-edit", job: "job-edit", result: "JWT検証を追加済み" } },
-      },
-      {
-        id: 4,
-        target: "job-deploy",
-        kind: "job",
-        event: "record.created",
-        timestamp: "2026-11-24T10:12:00Z",
-        actor: ["ttjweb"],
-        to: { record: { id: "job-deploy", objective: "ステージング配備", status: "todo" } },
-      },
-      {
-        id: 5,
-        target: "tkt-done",
-        kind: "ticket",
-        event: "status.changed",
-        timestamp: "2026-11-24T10:15:00Z",
-        actor: ["wkr-2", "ssn-2"],
-        reason: "調査完了",
-        from: { record: { status: "doing" } },
-        to: { record: { status: "completed", objective: "完了済みの旧調査" } },
-      },
-      {
-        id: 6,
-        target: "tkt-paused",
-        kind: "ticket",
-        event: "status.changed",
-        timestamp: "2026-11-24T10:18:00Z",
-        actor: ["ttjweb"],
-        reason: "優先度調整のため保留",
-        from: { record: { status: "todo" } },
-        to: { record: { status: "paused", objective: "保留作業" } },
-      },
-      {
-        id: 7,
-        target: "knw-active",
-        kind: "knowledge",
-        event: "record.created",
-        timestamp: "2026-11-24T10:20:00Z",
-        actor: ["ttjweb"],
-        reason: "方針を記録",
-        to: { record: { id: "knw-active", content: "APIはHTTPS必須", basis: "セキュリティ方針", status: "active" } },
-      },
-      {
-        id: 8,
-        target: "knw-old",
-        event: "knowledge.superseded",
-        timestamp: "2026-11-24T10:21:00Z",
-        actor: ["ttjweb"],
-        reason: "旧方針を置換",
-        from: { record: { id: "knw-old", content: "旧HTTP許可方針", status: "active" } },
-        to: { record: { id: "knw-old", content: "旧HTTP許可方針", status: "supersed" } },
-      },
+      jobChange(1, "job-a3", "todo", "doing"),
+      jobChange(2, "job-b2", "doing", "blocked", { actor: ["wkr-1"] }),
+      jobChange(3, "job-b3", "doing", "canceled"),
     ],
   };
-
-  const rows = timelineRows(tlSnap);
-  assert.deepEqual(rows.map(item => item.id), [6, 5, 4, 3, 2, 1]);
-  assert.deepEqual(filterTimelineRows(rows, tlSnap, {}, customIcons), rows);
-
-  // Search covers the Ticket and its Job actions, so related results stay under the Ticket.
-  assert.deepEqual(filterTimelineRows(rows, tlSnap, { query: "JWT検証" }, customIcons).map(e => e.id), [3]);
-  assert.deepEqual(filterTimelineRows(rows, tlSnap, { query: "優先度調整" }, customIcons).map(e => e.id), [6]);
-  assert.deepEqual(filterTimelineRows(rows, tlSnap, { query: "認証エンドポイント実装" }, customIcons).map(e => e.id), [4, 3, 2]);
-  assert.deepEqual(filterTimelineRows(rows, tlSnap, { query: "コード実装" }, customIcons).map(e => e.id), [3]);
-  assert.deepEqual(filterTimelineRows(rows, tlSnap, { query: "Knowledge" }, customIcons), []);
-  assert.deepEqual(filterTimelineRows(rows, tlSnap, { query: "ssn-1" }, customIcons).map(e => e.id), [3]);
-  assert.deepEqual(filterTimelineRows(rows, tlSnap, { query: "実行終了" }, customIcons).map(e => e.id), [3]);
-
-  // The Ticket remains in progress even when the wrapped Job or Run has a different state.
-  assert.deepEqual(
-    filterTimelineRows(rows, tlSnap, { statuses: ["doing"] }, customIcons).map(e => e.id).sort((a, b) => a - b),
-    [2, 3, 4],
-  );
-  assert.deepEqual(
-    filterTimelineRows(rows, tlSnap, { statuses: ["completed", "paused"] }, customIcons).map(e => e.id).sort((a, b) => a - b),
-    [5, 6],
-  );
-
-  // Worker filter matches target ticket's worker_id OR event actor
-  assert.deepEqual(
-    filterTimelineRows(rows, tlSnap, { workerId: "wkr-1" }, customIcons).map(e => e.id).sort((a, b) => a - b),
-    [2, 3, 4],
-  );
-  assert.deepEqual(
-    filterTimelineRows(rows, tlSnap, { workerId: "wkr-2" }, customIcons).map(e => e.id).sort((a, b) => a - b),
-    [5, 6],
-  );
-
-  // Icon key filter matches Job/Run of that icon and Ticket containing that Job (including custom icons)
-  assert.deepEqual(
-    filterTimelineRows(rows, tlSnap, { iconKeys: ["edit"] }, customIcons).map(e => e.id).sort((a, b) => a - b),
-    [2, 3],
-  );
-  assert.deepEqual(
-    filterTimelineRows(rows, tlSnap, { iconKeys: ["custom.deploy"] }, customIcons).map(e => e.id).sort((a, b) => a - b),
-    [2, 4],
-  );
-  assert.deepEqual(
-    filterTimelineRows(rows, tlSnap, { iconKeys: ["search"] }, customIcons).map(e => e.id).sort((a, b) => a - b),
-    [5],
-  );
-
-  // workOnly filters to visibleWork(snapshot, { workOnly: true }) (tsk-active, tkt-doing + its jobs/runs)
-  assert.deepEqual(
-    filterTimelineRows(rows, tlSnap, { workOnly: true }, customIcons).map(e => e.id).sort((a, b) => a - b),
-    [1, 2, 3, 4],
-  );
-
-  // Combined AND + empty result
-  assert.deepEqual(
-    filterTimelineRows(rows, tlSnap, { workOnly: true, statuses: ["doing"], workerId: "wkr-1", iconKeys: ["edit"], query: "JWT" }, customIcons).map(e => e.id),
-    [3],
-  );
-  assert.deepEqual(
-    filterTimelineRows(rows, tlSnap, { query: "存在しないキーワードXYZ" }, customIcons),
-    [],
-  );
+  const rows = timelineRows(current);
+  const filter = selected => filterTimelineRows(rows, current, selected).map(item => item.ticketId);
+  assert.deepEqual(filter({}), ["tkt-b3", "tkt-b2", "tkt-a3"]);
+  assert.deepEqual(filter({ query: "API実装", iconKeys: ["edit"], statuses: ["doing"], workerId: "wkr-1" }), ["tkt-a3"]);
+  assert.deepEqual(filter({ query: "監査", statuses: ["blocked"] }), ["tkt-b2"]);
+  assert.deepEqual(filter({ query: "中止", workerId: "wkr-2" }), ["tkt-b3"]);
+  assert.deepEqual(filter({ workOnly: true }), ["tkt-b2", "tkt-a3"]);
+  assert.deepEqual(filter({ workerId: "wkr-9" }), []);
 });
 
 test("parseRoute and routeUrl preserve tree direction query parameter and layout alias", () => {

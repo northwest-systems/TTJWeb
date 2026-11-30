@@ -37,6 +37,7 @@ MANAGE = {
     "ticket.create",
     "ticket.update",
     "ticket.delete",
+    "job.create",
     "worker.create",
     "worker.update",
     "worker.delete",
