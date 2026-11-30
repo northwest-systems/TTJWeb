@@ -8,7 +8,7 @@ export const VIEWS = {
 };
 
 export const VIEW_META = {
-  timeline: { label: "タイムライン", title: "タイムライン", description: "Ticket ごとの最新の Job 状態変更" },
+  timeline: { label: "タイムライン", title: "タイムライン", description: "Task・Ticket の作成と削除、Task・Ticket・Job の状態変更" },
   tree: { label: "ツリー", title: "ツリー", description: "Project → Task → Ticket → Job（ドラッグ移動・拡大縮小）" },
   kanban: { label: "カンバン", title: "カンバン", description: "作業状態ごとのTicketボード" },
   list: { label: "リスト", title: "リスト", description: "TaskとTicketの一覧" },
@@ -787,29 +787,19 @@ export function entityIndex(snapshot) {
 
 export function formatTimestamp(value, timeZone = "JST") {
   if (value === undefined || value === null || value === "") return "";
-  const parsed = Date.parse(value);
-  if (!Number.isFinite(parsed)) return String(value);
-  const zone = Object.hasOwn(TIME_ZONES, timeZone) ? timeZone : "JST";
-  const offset = zone === "local" ? -new Date(parsed).getTimezoneOffset() : zone === "UTC" ? 0 : 540;
-  const date = new Date(parsed + offset * 60000);
-  if (!Number.isFinite(date.getTime())) return String(value);
-  const pad = number => String(number).padStart(2, "0");
-  const abs = Math.abs(offset);
-  const zoneLabel = zone === "local"
-    ? `UTC${offset < 0 ? "-" : "+"}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`
-    : zone;
-  return `${date.toISOString().slice(0, 19).replace("T", " ")} ${zoneLabel}`;
+  return formatEventTime(value, timeZone).fullLabel;
 }
 
 export function formatEventTime(value, timeZone = "JST") {
   if (!value) return { dateLabel: "日時不明", timeLabel: "--:--", fullLabel: "日時不明", zoneLabel: "" };
   const parsed = Date.parse(value);
-  if (!Number.isFinite(parsed)) {
-    return { dateLabel: String(value), timeLabel: "--:--", fullLabel: String(value), zoneLabel: "" };
-  }
   const zone = Object.hasOwn(TIME_ZONES, timeZone) ? timeZone : "JST";
   const offset = zone === "local" ? -new Date(parsed).getTimezoneOffset() : zone === "UTC" ? 0 : 540;
   const date = new Date(parsed + offset * 60000);
+  if (!Number.isFinite(date.getTime())) {
+    const label = String(value).replace(/(\d{2}:\d{2}:\d{2})[.,]\d+/, "$1");
+    return { dateLabel: label, timeLabel: "--:--", fullLabel: label, zoneLabel: "" };
+  }
   const iso = date.toISOString();
   const pad = number => String(number).padStart(2, "0");
   const abs = Math.abs(offset);
@@ -834,38 +824,72 @@ export function orderedTimelineEvents(snapshot) {
   });
 }
 
+const TIMELINE_ACTIONS = {
+  "record.created": "作成",
+  "record.deleted": "削除",
+  "status.changed": "状態変更",
+};
+
 export function timelineRows(snapshot, { timeZone = "JST" } = {}) {
+  const work = new Map();
   const owners = new Map();
-  for (const ticket of workRows(snapshot)) {
-    for (const job of ticket.jobs) owners.set(job.record.id, { ticket, job });
+  for (const item of workRows(snapshot)) {
+    work.set(item.row.record.id, item);
+    for (const job of item.jobs) owners.set(job.record.id, { ticket: item, job });
   }
 
+  const events = orderedTimelineEvents(snapshot);
+  const rows = new Map();
   const operations = new Map();
-  for (const event of orderedTimelineEvents(snapshot)) {
-    const owner = owners.get(event.target);
+  for (const event of events) {
+    if (!Object.hasOwn(TIMELINE_ACTIONS, event.event)) continue;
     const before = event.from?.record?.status;
     const status = event.to?.record?.status;
-    if (!owner || before === status
-      || !WORK_STATUSES.includes(before) || !WORK_STATUSES.includes(status)) continue;
+    const changed = event.event === "status.changed";
+    if (changed && (before === status || !WORK_STATUSES.includes(before) || !WORK_STATUSES.includes(status))) continue;
+
+    const item = work.get(event.target);
+    const kind = event.kind || item?.kind || event.to?.kind || event.from?.kind
+      || ({ tsk: "task", tkt: "ticket" })[event.target?.split("-")[0]];
+    if (kind === "task" || kind === "ticket") {
+      const record = (event.event === "record.deleted" ? event.from?.record : event.to?.record)
+        || event.to?.record || event.from?.record || item?.row?.record;
+      const caption = kind === "task" ? "Task" : "Ticket";
+      rows.set(event, {
+        targetId: event.target,
+        ticketId: kind === "ticket" ? event.target : null,
+        taskId: kind === "task" ? event.target : item?.taskId || record?.task_id || record?.task,
+        title: recordTitle(record) || recordTitle(item?.row?.record) || event.target,
+        activity: `${caption} の${TIMELINE_ACTIONS[event.event]}`,
+        status: record?.status,
+        workerId: record?.worker_id || item?.row?.record?.worker_id,
+        navigable: Boolean(item),
+      });
+      continue;
+    }
+
+    const owner = owners.get(event.target);
+    if (!changed || !owner) continue;
     const key = event.operation || Symbol();
     if (!operations.has(key)) operations.set(key, []);
     operations.get(key).push({ event, ...owner, before, status });
   }
 
   const previousStatuses = new Map();
-  const latest = new Map();
+  const shownJobs = new Set();
   for (const changes of operations.values()) {
     // Roll back all the changes in one operation before identifying its current Jobs.
     for (const change of changes) previousStatuses.set(change.job.record.id, change.before);
     for (const { ticket, job, event, status } of changes) {
-      if (latest.has(ticket.ticketId)) continue;
+      if (shownJobs.has(ticket.ticketId)) continue;
       const current = ticket.jobs.find(({ record }) => {
         const previous = previousStatuses.get(record.id) || record.status;
         return previous !== "completed" && previous !== "canceled";
       });
       if (current?.record.id !== job.record.id) continue;
-      latest.set(ticket.ticketId, {
-        id: event.id,
+      shownJobs.add(ticket.ticketId);
+      rows.set(event, {
+        targetId: ticket.ticketId,
         ticketId: ticket.ticketId,
         taskId: ticket.taskId,
         title: recordTitle(ticket.row.record) || ticket.ticketId,
@@ -873,12 +897,16 @@ export function timelineRows(snapshot, { timeZone = "JST" } = {}) {
         jobTitle: recordTitle(job.record) || job.record.id,
         status,
         workerId: ticket.row.record.worker_id,
-        actor: event.actor,
-        ...formatEventTime(event.timestamp, timeZone),
+        navigable: true,
       });
     }
   }
-  return [...latest.values()];
+  return events.filter(event => rows.has(event)).map(event => ({
+    ...rows.get(event),
+    id: event.id,
+    actor: event.actor,
+    ...formatEventTime(event.timestamp, timeZone),
+  }));
 }
 
 export function filterTimelineRows(rows, snapshot, filters = {}, customIcons = filters?.customIcons || {}) {
@@ -886,17 +914,18 @@ export function filterTimelineRows(rows, snapshot, filters = {}, customIcons = f
   const workVisible = f.workOnly ? visibleWork(snapshot, { workOnly: true }) : null;
   const query = f.query.toLowerCase();
   return rows.filter(item => {
-    if (workVisible && !workVisible.has(item.ticketId)) return false;
+    if (workVisible && !workVisible.has(item.targetId)) return false;
     if (f.statuses.length && !f.statuses.includes(item.status)) return false;
     const actors = Array.isArray(item.actor) ? item.actor : [item.actor];
     if (f.workerId && item.workerId !== f.workerId && !actors.includes(f.workerId)) return false;
     if (f.iconKeys.length) {
+      if (!item.job) return false;
       const raw = item.job.display?.icon ?? item.job.record.display?.icon;
       if (!f.iconKeys.includes(jobIcon(item.job, customIcons))
         && !(typeof raw === "string" && raw !== "id.copy" && f.iconKeys.includes(raw.trim()))) return false;
     }
     if (!query) return true;
-    return [item.title, item.ticketId, item.jobTitle, item.job.record.id, STATUS_LABELS[item.status]]
+    return [item.title, item.targetId, item.activity, item.jobTitle, item.job?.record.id, STATUS_LABELS[item.status]]
       .some(value => typeof value === "string" && value.toLowerCase().includes(query));
   });
 }

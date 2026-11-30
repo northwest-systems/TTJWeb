@@ -2124,7 +2124,7 @@ function renderTimeline() {
 
   const scroll = node("div", "timeline-scroll");
   if (!allEvents.length) {
-    scroll.append(node("p", "empty-overview", "Job の状態変更はまだありません。"));
+    scroll.append(node("p", "empty-overview", "作成・削除・状態変更の履歴はまだありません。"));
     $("view-content").replaceChildren(scroll);
     return;
   }
@@ -2149,16 +2149,22 @@ function renderTimeline() {
       const dateText = event.zoneLabel ? `${currentDate} · ${event.zoneLabel}` : currentDate;
       scroll.append(node("p", "timeline-date", dateText));
     }
-    const rowEl = node("button", "timeline-row");
-    rowEl.type = "button";
-    rowEl.dataset.target = event.ticketId;
-    rowEl.title = `${event.title} · ${event.jobTitle} · ${event.fullLabel}`;
+    const rowEl = node(event.navigable ? "button" : "div", "timeline-row");
+    rowEl.dataset.target = event.targetId;
+    const detail = event.jobTitle || event.activity;
+    rowEl.title = `${event.title} · ${detail} · ${event.fullLabel}`;
     rowEl.append(
-      node("span", "timeline-ticket-title", event.title),
-      node("span", "timeline-job-title", event.jobTitle),
-      statusBadge(event.status),
+      node("span", "timeline-row-title", event.title),
+      node("span", "timeline-row-detail", detail),
     );
-    rowEl.onclick = () => openTicketDetail(event.taskId, event.ticketId);
+    if (event.status) rowEl.append(statusBadge(event.status));
+    if (event.navigable) {
+      rowEl.type = "button";
+      rowEl.onclick = () => {
+        if (event.ticketId) openTicketDetail(event.taskId, event.ticketId);
+        else openTaskDetail(event.taskId);
+      };
+    }
     scroll.append(rowEl);
   }
 

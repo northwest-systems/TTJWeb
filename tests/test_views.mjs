@@ -563,10 +563,49 @@ test("timeline uses the current Job before a cascade and excludes later work tha
       jobChange(8, "job-unknown", "todo", "doing"),
     ],
   };
-  assert.deepEqual(timelineRows(current).map(item => [item.id, item.ticketId, item.jobTitle, item.status]), [
+  assert.deepEqual(timelineRows(current).filter(item => item.job).map(item => [item.id, item.ticketId, item.jobTitle, item.status]), [
     [4, "tkt-1", "現在の Job", "canceled"],
     [2, "tkt-2", "現在の確認", "doing"],
   ]);
+});
+
+test("timeline includes only Task and Ticket lifecycle events and current Job state changes", () => {
+  const timestamp = "2026-11-29T14:18:50.2898022Z";
+  const lifecycle = (id, target, event, states = {}) => ({ id, target, event, timestamp, ...states });
+  const current = {
+    ...snapshot,
+    timeline: [
+      lifecycle(1, "tsk-1", "record.created", { to: row("tsk-1", "開催準備") }),
+      lifecycle(2, "tkt-2", "record.created", { to: row("tkt-2", "会場確認") }),
+      lifecycle(3, "job-2", "record.created", { to: row("job-2", "連絡先確認") }),
+      jobChange(4, "job-2", "todo", "doing"),
+      jobChange(5, "tkt-2", "todo", "doing"),
+      jobChange(6, "tsk-1", "todo", "doing"),
+      lifecycle(7, "run-2", "run.finished"),
+      lifecycle(8, "tkt-archive", "record.deleted", { from: { kind: "ticket", record: { title: "削除した Ticket", status: "completed" } } }),
+      lifecycle(9, "tsk-archive", "record.deleted", { to: { kind: "task", record: { title: "削除した Task", status: "canceled" } } }),
+      lifecycle(10, "knw-note", "record.created"),
+      lifecycle(11, "job-2", "record.deleted"),
+      jobChange(12, "tsk-1", "doing", "doing"),
+      jobChange(13, "tkt-2", "doing", "completed", { event: "record.imported" }),
+      lifecycle(14, "tkt-2", "record.updated"),
+    ],
+  };
+  const rows = timelineRows(current);
+  assert.deepEqual(rows.map(item => [item.id, item.title, item.activity || item.jobTitle, item.status]), [
+    [9, "削除した Task", "Task の削除", "canceled"],
+    [8, "削除した Ticket", "Ticket の削除", "completed"],
+    [6, "Task", "Task の状態変更", "doing"],
+    [5, "Ticket 2", "Ticket の状態変更", "doing"],
+    [4, "Ticket 2", "Job 2", "doing"],
+    [2, "会場確認", "Ticket の作成", "todo"],
+    [1, "開催準備", "Task の作成", "todo"],
+  ]);
+  assert.equal(rows[0].navigable, false);
+  assert.equal(rows[1].navigable, false);
+  assert.equal(rows[2].navigable, true);
+  assert.deepEqual(filterTimelineRows(rows, current, { query: "削除" }).map(item => item.id), [9, 8]);
+  assert.deepEqual(filterTimelineRows(rows, current, { iconKeys: ["github"] }).map(item => item.id), [4]);
 });
 
 test("tree view label uses ツリー instead of キャンバス", () => {
@@ -631,6 +670,7 @@ test("formatTimestamp and timelineRows convert timestamps across JST, UTC, and l
   assert.equal(utcRows[0].timeLabel, "16:30");
   const sampleTime = timelineRows({ ...tzSnap, timeline: [jobChange(10, "job-2", "todo", "doing")] });
   assert.equal(sampleTime[0].fullLabel, "2026-11-29 23:18:50 JST");
+  assert.equal(formatTimestamp("2026-11-29T14:18:50.2898022Z", "UTC"), "2026-11-29 14:18:50 UTC");
   assert.equal(formatTimestamp("2026-11-29T23:18:50+09:00", "JST"), sampleTime[0].fullLabel);
 });
 

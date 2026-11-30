@@ -1603,27 +1603,30 @@ select:focus-visible {
   color: var(--fg);
   font-size: 12px;
   text-align: left;
+}
+
+button.timeline-row {
   cursor: pointer;
 }
 
-:where(:root:not([data-terminal-browser])) .timeline-row:hover {
+:where(:root:not([data-terminal-browser])) button.timeline-row:hover {
   background: var(--hover);
   border-color: var(--accent);
 }
 
-.timeline-ticket-title,
-.timeline-job-title {
+.timeline-row-title,
+.timeline-row-detail {
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-.timeline-ticket-title {
+.timeline-row-title {
   font-weight: 700;
 }
 
-.timeline-job-title {
+.timeline-row-detail {
   color: var(--muted);
 }
 
