@@ -22,7 +22,6 @@ READ = {
     "project.snapshot",
     "ticket.snapshot",
     "worker.list",
-    "session.list",
     "knowledge.get",
     "knowledge.list",
     "events.wait",
@@ -41,18 +40,16 @@ MANAGE = {
     "worker.create",
     "worker.update",
     "worker.delete",
-    "session.create",
-    "session.update",
-    "session.delete",
     "knowledge.create",
     "knowledge.update",
     "knowledge.delete",
     "status.set",
 }
-EXECUTE = {"run.start", "run.finish", "run.progress"}
+EXECUTE = {"run.start", "run.finish"}
 WRITE = MANAGE | EXECUTE
 LEGACY_PROTOCOL = "TTJ/1.0.0"
-CURRENT_PROTOCOL = "TTJ/1.1.0"
+CURRENT_PROTOCOL = "TTJ/1.2.0"
+READ_ONLY_PROTOCOLS = {LEGACY_PROTOCOL, "TTJ/1.1.0"}
 LEGACY_READ = {"project.list", "project.snapshot", "knowledge.get", "knowledge.list", "events.wait"}
 HTML_ROUTES = {"/", "/tree", "/kanban", "/list", "/timeline", "/settings"}
 PUBLIC_AUTH_ASSETS = {
@@ -310,7 +307,7 @@ class CoreClient:
 
     @property
     def legacy(self):
-        return self.protocol == LEGACY_PROTOCOL
+        return self.protocol in READ_ONLY_PROTOCOLS
 
     def invoke(self, method, params):
         command = list(self.command)
@@ -348,8 +345,8 @@ class CoreClient:
 
     def check(self):
         methods = {entry["name"] for entry in self.invoke("rpc.discover", {})["methods"]}
-        if not {"run.progress", "ticket.snapshot"} <= methods:
-            raise CoreError("進捗API対応版のTTJCoreが必要です。--coreと--homeを確認してください。")
+        if not {"worker.list", "ticket.snapshot"} <= methods:
+            raise CoreError("TTJ 1.2.0 対応版のTTJCoreが必要です。--coreと--homeを確認してください。")
 
     def legacy_ticket_snapshot(self, ticket_id):
         ticket = self.invoke("ticket.get", {"id": ticket_id})
@@ -385,7 +382,9 @@ class CoreClient:
         params = dict(params)
         params.pop("actor", None)
         params.pop("mode", None)
-        if self.legacy:
+        if self.legacy and method in WRITE:
+            raise CoreError("この操作は読み取り専用の接続先では利用できません。", -32601)
+        if self.protocol == LEGACY_PROTOCOL:
             if method == "ticket.snapshot":
                 ticket_id = params.get("id")
                 if not isinstance(ticket_id, str) or not ticket_id:
@@ -422,7 +421,7 @@ class CoreClient:
                 valid = run and run["active"] and params.get("id") == run["record"]["id"]
             if not valid:
                 raise CoreError("対象のJob・Runが変わっています。最新の状態を確認してください。", -32009)
-            params["actor"] = [ticket["worker_id"], ticket["session_id"]]
+            params["actor"] = [ticket["worker_id"]]
             params["mode"] = "execution"
         return self.invoke(method, params)
 
@@ -445,7 +444,7 @@ def load_profiles(path):
             not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", key) or key in profiles
             or not isinstance(label, str) or not label.strip()
             or not isinstance(command, list) or not command or not all(isinstance(arg, str) and arg for arg in command)
-            or protocol not in (CURRENT_PROTOCOL, LEGACY_PROTOCOL)
+            or protocol not in READ_ONLY_PROTOCOLS | {CURRENT_PROTOCOL}
             or (home is not None and (not isinstance(home, str) or not home))
             or not isinstance(actor, str) or not actor
         ):
@@ -718,9 +717,60 @@ def make_handler(client=None, *, allow_hosts=(), auth_token=None, read_only=Fals
     return Handler
 
 
+def terminal_main(argv, *, prog="server.py terminal", pixel_only=False):
+    parser = argparse.ArgumentParser(
+        prog=prog, description="起動済みの TTJWeb を端末ブラウザで開く",
+        epilog="公開リリースへの更新は ttjweb update、サーバー起動は ttjweb serve を使います。" if pixel_only else None,
+    )
+    parser.add_argument("url", nargs="?", default=os.environ.get("TTJWEB_URL") or "http://127.0.0.1:8765/",
+                        help="端末から到達できる TTJWeb のループバック URL")
+    parser.add_argument("--browser", default=os.environ.get("TTJWEB_BROWSER") or "carbonyl",
+                        help="端末ブラウザの実行ファイル")
+    if not pixel_only:
+        rendering = parser.add_mutually_exclusive_group()
+        rendering.add_argument("--input-assist", action="store_true", help="Linux の Carbonyl で UTF-8 と操作キーを補助")
+        rendering.add_argument("--pixels", action="store_true", help="Carbonyl の画面を Kitty 画像で表示")
+    args = parser.parse_args(argv)
+    try:
+        url = urlsplit(args.url)
+        local_url = (
+            url.scheme in {"http", "https"}
+            and url.hostname in {"127.0.0.1", "localhost", "::1"}
+            and url.username is None
+            and url.port != 0
+        )
+    except ValueError:
+        local_url = False
+    if not local_url:
+        parser.error("TTJWeb の HTTP または HTTPS のループバック URL を指定してください。")
+    terminal_query = "&".join(filter(None, (url.query, "ttj-terminal=1")))
+    terminal_url = url._replace(query=terminal_query).geturl()
+    try:
+        if pixel_only or args.input_assist or args.pixels:
+            if sys.platform != "linux":
+                parser.error("この環境では非対応です。Linux または WSL の Kitty 画像表示に対応した端末を使用してください。")
+            from terminal_input import run
+
+            return run(args.browser, terminal_url, pixels=pixel_only or args.pixels)
+        return subprocess.call([args.browser, terminal_url])
+    except FileNotFoundError:
+        parser.error("端末ブラウザが見つかりません。--browser で実行ファイルを指定してください。")
+    except OSError as error:
+        parser.error(f"端末ブラウザを起動できません。{error}")
+    except RuntimeError as error:
+        parser.error(str(error))
+    except KeyboardInterrupt:
+        return 130
+
+
 def main():
-    parser = argparse.ArgumentParser(description="TTJCoreのローカルWeb UI")
-    parser.add_argument("--core", default="ttjcore", help="進捗API対応のttjcore実行ファイル")
+    if sys.argv[1:2] == ["terminal"]:
+        return terminal_main(sys.argv[2:])
+    parser = argparse.ArgumentParser(
+        description="TTJCoreのローカルWeb UI",
+        epilog="端末ブラウザで開くには python server.py terminal --help を参照してください。",
+    )
+    parser.add_argument("--core", default="ttjcore", help="TTJ 1.2.0 対応のttjcore実行ファイル")
     parser.add_argument("--home", help="TTJCoreのprofile")
     parser.add_argument("--actor", default="ttjweb", help="ホスト側で許可済みの管理主体")
     parser.add_argument("--profiles", help="接続先のJSON設定ファイル。先頭のプロファイルが既定")
@@ -782,4 +832,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

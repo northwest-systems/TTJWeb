@@ -91,7 +91,7 @@
   border: 2px solid var(--scroll-track);
 }
 
-*::-webkit-scrollbar-thumb:hover {
+:where(:root:not([data-terminal-browser])) *::-webkit-scrollbar-thumb:hover {
   background: var(--scroll-thumb-hover);
 }
 
@@ -219,7 +219,7 @@ select:focus-visible {
   border-radius: 4px;
 }
 
-.brand:hover {
+:where(:root:not([data-terminal-browser])) .brand:hover {
   background: var(--hover);
 }
 
@@ -289,7 +289,7 @@ select:focus-visible {
   height: 20px;
 }
 
-.hscroll-btn:hover:not(:disabled) {
+:where(:root:not([data-terminal-browser])) .hscroll-btn:hover:not(:disabled) {
   background: var(--hover);
   border-color: var(--accent);
   color: var(--accent);
@@ -346,7 +346,7 @@ select:focus-visible {
   white-space: nowrap;
 }
 
-.project-tab:hover {
+:where(:root:not([data-terminal-browser])) .project-tab:hover {
   background: var(--hover);
   color: var(--fg);
 }
@@ -431,11 +431,11 @@ select:focus-visible {
   height: 24px;
 }
 
-.tool-btn:hover:not(:disabled) {
+:where(:root:not([data-terminal-browser])) .tool-btn:hover:not(:disabled) {
   background: var(--hover);
 }
 
-.tool-btn.danger-tool:hover:not(:disabled) {
+:where(:root:not([data-terminal-browser])) .tool-btn.danger-tool:hover:not(:disabled) {
   background: var(--danger-bg);
   color: var(--danger);
 }
@@ -519,6 +519,23 @@ select:focus-visible {
   color: var(--muted);
 }
 
+.filter-icon-section summary {
+  cursor: pointer;
+  padding: 3px 0;
+}
+
+.filter-icon-section .filter-chips {
+  margin-top: 6px;
+  max-height: 112px;
+  overflow-y: auto;
+  padding: 2px;
+}
+
+.filter-icon-count {
+  margin-left: 6px;
+  color: var(--fg);
+}
+
 .filter-switch-row {
   display: flex;
   align-items: flex-start;
@@ -572,7 +589,7 @@ select:focus-visible {
   transition: background 0.12s, border-color 0.12s, color 0.12s;
 }
 
-.filter-chip:hover {
+:where(:root:not([data-terminal-browser])) .filter-chip:hover {
   background: var(--hover);
 }
 
@@ -619,7 +636,7 @@ select:focus-visible {
   white-space: nowrap;
 }
 
-.tree-dir-btn:hover:not(:disabled) {
+:where(:root:not([data-terminal-browser])) .tree-dir-btn:hover:not(:disabled) {
   background: var(--hover);
   border-color: var(--accent);
   color: var(--accent);
@@ -758,7 +775,7 @@ select:focus-visible {
   color: var(--accent-fg);
 }
 
-.btn.primary:hover:not(:disabled) {
+:where(:root:not([data-terminal-browser])) .btn.primary:hover:not(:disabled) {
   filter: brightness(1.06);
 }
 
@@ -768,7 +785,7 @@ select:focus-visible {
   border: 1px solid var(--border);
 }
 
-.btn.secondary:hover:not(:disabled) {
+:where(:root:not([data-terminal-browser])) .btn.secondary:hover:not(:disabled) {
   background: var(--hover);
 }
 
@@ -778,7 +795,7 @@ select:focus-visible {
   border: 1px solid var(--danger-border);
 }
 
-.btn.danger:hover:not(:disabled) {
+:where(:root:not([data-terminal-browser])) .btn.danger:hover:not(:disabled) {
   filter: brightness(0.96);
 }
 
@@ -839,7 +856,7 @@ select:focus-visible {
   transition: transform 0.12s ease, box-shadow 0.12s ease, background 0.12s ease;
 }
 
-.job-dot-btn:hover {
+:where(:root:not([data-terminal-browser])) .job-dot-btn:hover {
   transform: scale(1.06);
   background: var(--hover);
   box-shadow: 0 0 0 2px var(--accent-soft);
@@ -1014,7 +1031,7 @@ select:focus-visible {
   transition: border-color 0.12s, box-shadow 0.12s;
 }
 
-.tree-node:hover {
+:where(:root:not([data-terminal-browser])) .tree-node:hover {
   border-color: var(--accent);
 }
 
@@ -1060,7 +1077,7 @@ select:focus-visible {
   color: var(--muted);
 }
 
-.card-copy-btn:hover {
+:where(:root:not([data-terminal-browser])) .card-copy-btn:hover {
   background: var(--hover);
   color: var(--fg);
 }
@@ -1218,7 +1235,7 @@ select:focus-visible {
   border-radius: 3px;
 }
 
-.kanban-toggle:hover {
+:where(:root:not([data-terminal-browser])) .kanban-toggle:hover {
   background: var(--hover);
   color: var(--fg);
 }
@@ -1264,7 +1281,7 @@ select:focus-visible {
   transition: border-color 0.12s, box-shadow 0.12s;
 }
 
-.kanban-card:hover {
+:where(:root:not([data-terminal-browser])) .kanban-card:hover {
   border-color: var(--accent);
 }
 
@@ -1403,7 +1420,7 @@ select:focus-visible {
   border: 1px solid var(--border);
 }
 
-.sub-tab:hover {
+:where(:root:not([data-terminal-browser])) .sub-tab:hover {
   background: var(--hover);
   color: var(--fg);
 }
@@ -1446,7 +1463,7 @@ select:focus-visible {
   transition: background 0.12s, border-color 0.12s;
 }
 
-.list-row:hover {
+:where(:root:not([data-terminal-browser])) .list-row:hover {
   background: var(--hover);
   border-color: var(--accent);
 }
@@ -1609,7 +1626,7 @@ select:focus-visible {
   transition: background 0.12s, border-color 0.12s;
 }
 
-.timeline-row.clickable:hover {
+:where(:root:not([data-terminal-browser])) .timeline-row.clickable:hover {
   background: var(--hover);
   border-color: var(--accent);
 }
@@ -1892,7 +1909,7 @@ dialog[open] {
   transition: background 0.12s, border-color 0.12s;
 }
 
-.modal-item-row:hover {
+:where(:root:not([data-terminal-browser])) .modal-item-row:hover {
   background: var(--hover);
 }
 
@@ -2119,7 +2136,7 @@ select {
   transition: background 0.12s, color 0.12s;
 }
 
-.segmented-btn:hover {
+:where(:root:not([data-terminal-browser])) .segmented-btn:hover {
   background: var(--hover);
   color: var(--fg);
 }
@@ -2278,7 +2295,7 @@ select {
   transition: background 0.12s, border-color 0.12s, color 0.12s;
 }
 
-.icon-preset-btn:hover {
+:where(:root:not([data-terminal-browser])) .icon-preset-btn:hover {
   background: var(--hover);
 }
 
@@ -2392,31 +2409,62 @@ select {
   width: 100%;
 }
 
-.dep-ids-input {
-  min-height: 44px;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: 12px;
-  line-height: 1.4;
-  resize: vertical;
+.dep-picker-anchor {
+  position: relative;
 }
 
-.dep-checklist {
+.dep-picker-toggle {
+  width: 100%;
+  justify-content: space-between;
+}
+
+.dep-picker-toggle::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-right: 1px solid currentColor;
+  border-bottom: 1px solid currentColor;
+  transform: rotate(45deg);
+  margin-top: -3px;
+}
+
+.dep-picker {
+  position: absolute;
+  inset-inline: 0;
+  top: calc(100% + 4px);
+  z-index: 1;
   display: flex;
   flex-direction: column;
-  align-items: stretch;
-  gap: 2px;
-  max-height: 164px;
-  overflow-y: auto;
-  scrollbar-gutter: stable;
+  gap: 6px;
+  overflow: hidden;
   padding: 6px;
   border: 1px solid var(--border);
   border-radius: 4px;
-  background: var(--bg);
-  text-align: left;
+  background: var(--surface);
+  box-shadow: var(--shadow-modal);
 }
 
-.form-fields label.dep-check-item,
-.dep-check-item {
+.dep-picker.opens-above {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+
+.dep-picker input[type="search"] {
+  flex: none;
+}
+
+.dep-checklist {
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--bg);
+  border-radius: 3px;
+}
+
+.dep-checklist > .helper {
+  padding: 4px 6px;
+}
+
+.form-fields label.dep-check-item {
   display: flex;
   flex-direction: row;
   align-items: center;
@@ -2434,12 +2482,10 @@ select {
   min-width: 0;
 }
 
-.form-fields label.dep-check-item:hover,
-.dep-check-item:hover {
+:where(:root:not([data-terminal-browser])) .form-fields label.dep-check-item:hover {
   background: var(--hover);
 }
 
-.form-fields label.dep-check-item input[type="checkbox"],
 .dep-check-item input[type="checkbox"] {
   width: auto;
   flex: none;
@@ -2447,17 +2493,36 @@ select {
   accent-color: var(--accent);
 }
 
+.dep-check-text {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .dep-check-id {
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: 11px;
+  font-size: 10px;
   color: var(--muted);
-  flex: none;
   white-space: nowrap;
 }
 
-.dep-check-sep {
-  color: var(--muted);
-  flex: none;
+.dep-selected {
+  display: grid;
+  gap: 4px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.dep-selected-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 6px 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--fg);
 }
 
 .dep-check-title {

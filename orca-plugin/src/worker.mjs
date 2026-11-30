@@ -7,7 +7,6 @@ const READ = new Set([
   "project.snapshot",
   "ticket.snapshot",
   "worker.list",
-  "session.list",
   "knowledge.get",
   "knowledge.list",
   "events.wait",
@@ -27,16 +26,14 @@ const MANAGE = new Set([
   "worker.create",
   "worker.update",
   "worker.delete",
-  "session.create",
-  "session.update",
-  "session.delete",
   "knowledge.create",
   "knowledge.update",
   "knowledge.delete",
   "status.set",
 ]);
 
-const EXECUTE = new Set(["run.start", "run.finish", "run.progress"]);
+const EXECUTE = new Set(["run.start", "run.finish"]);
+const CURRENT_PROTOCOL = "TTJ/1.2.0";
 
 const DEFAULTS = {
   enabled: true,
@@ -677,7 +674,7 @@ function execTtjCoreRpc(config, method, params, { signal } = {}) {
 
   const payload = JSON.stringify({
     jsonrpc: "2.0",
-    protocol: "TTJ/1.1.0",
+    protocol: CURRENT_PROTOCOL,
     id: "orca-plugin",
     method,
     params: params || {},
@@ -704,6 +701,10 @@ function execTtjCoreRpc(config, method, params, { signal } = {}) {
           response = JSON.parse(String(stdout || "").trim());
         } catch {
           reject(new Error((stderr || "").trim() || "ttjcore の応答を読み取れませんでした。"));
+          return;
+        }
+        if (response.protocol !== CURRENT_PROTOCOL) {
+          reject(new Error("TTJ 1.2.0 対応版の ttjcore が必要です。"));
           return;
         }
         if (response.error) {
@@ -766,7 +767,7 @@ async function callTtjCoreWhitelisted(config, method, rawParams, { signal } = {}
   if (!valid) {
     throw new Error("対象の Job・Run が変わっています。最新の状態を確認してください。");
   }
-  params.actor = [ticket.worker_id, ticket.session_id];
+  params.actor = [ticket.worker_id];
   params.mode = "execution";
   return execTtjCoreRpc(config, method, params, { signal });
 }
@@ -1503,12 +1504,12 @@ export default function activate(orca) {
         if (config.backendMode === "ttjcore") {
           const discover = await execTtjCoreRpc(config, "rpc.discover", {}, { signal: context?.signal });
           const names = new Set((discover?.methods || []).map(entry => entry.name));
-          if (!names.has("run.progress") || !names.has("ticket.snapshot")) {
-            throw new Error("進捗 API 対応版の ttjcore が必要です。設定の corePath と homePath を確認してください。");
+          if (!names.has("worker.list") || !names.has("ticket.snapshot")) {
+            throw new Error("TTJ 1.2.0 対応版の ttjcore が必要です。設定の corePath と homePath を確認してください。");
           }
           meta = {
             actor: DEFAULT_ACTOR,
-            protocol: "TTJ/1.1.0",
+            protocol: CURRENT_PROTOCOL,
             watch_prefix: buildWatchPrefix(config),
             allowHosts: [],
             readOnly: false,
@@ -1527,7 +1528,7 @@ export default function activate(orca) {
           }
           meta = {
             actor: meta.actor || DEFAULT_ACTOR,
-            protocol: meta.protocol || "TTJ/1.1.0",
+            protocol: meta.protocol || CURRENT_PROTOCOL,
             watch_prefix: meta.watch_prefix || "ttjcore",
             allowHosts: Array.isArray(meta.allowHosts) ? meta.allowHosts : [],
             readOnly: Boolean(meta.readOnly),

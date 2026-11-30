@@ -1,3 +1,5 @@
+export const recordTitle = record => record?.title ?? record?.objective ?? "";
+
 export const VIEWS = {
   timeline: "タイムライン",
   tree: "ツリー",
@@ -573,7 +575,7 @@ function matchesSearch(record, display, q) {
   if (!q) return true;
   const haystacks = [
     record?.id,
-    record?.objective,
+    recordTitle(record),
     record?.name,
     display?.summary,
   ];
@@ -782,7 +784,7 @@ export function entityIndex(snapshot) {
         kind: "job",
         row: job,
         jobId: job.record.id,
-        ticketTitle: item.row.record.objective,
+        ticketTitle: recordTitle(item.row.record),
       });
       for (const run of job.record.runs || []) {
         index.set(run.id, {
@@ -790,8 +792,8 @@ export function entityIndex(snapshot) {
           kind: "run",
           row: { record: run },
           jobId: job.record.id,
-          jobTitle: job.record.objective,
-          ticketTitle: item.row.record.objective,
+          jobTitle: recordTitle(job.record),
+          ticketTitle: recordTitle(item.row.record),
         });
       }
     }
@@ -876,11 +878,11 @@ export function timelineRows(snapshot, { timeZone = "JST" } = {}) {
         owner,
         kind,
         kindLabel: KIND_LABELS[kind] || kind,
-        title: after?.objective || after?.name || after?.content
-          || before?.objective || before?.name || before?.content
-          || target?.row?.record?.objective || target?.row?.record?.name || target?.row?.record?.content
-          || jobRef?.row?.record?.objective || target?.jobTitle || target?.ticketTitle
-          || owner?.row?.record?.objective || owner?.row?.record?.name || owner?.row?.record?.content
+        title: recordTitle(after) || after?.name || after?.content
+          || recordTitle(before) || before?.name || before?.content
+          || recordTitle(target?.row?.record) || target?.row?.record?.name || target?.row?.record?.content
+          || recordTitle(jobRef?.row?.record) || target?.jobTitle || target?.ticketTitle
+          || recordTitle(owner?.row?.record) || owner?.row?.record?.name || owner?.row?.record?.content
           || event.target,
         label: EVENT_LABELS[event.event] || event.event,
         beforeStatus,
@@ -1067,7 +1069,7 @@ export function kanbanColumns(snapshot, activeDetail = null, options = {}) {
   const allTickets = new Map();
   for (const entry of tasks) {
     for (const item of entry.tickets || []) {
-      allTickets.set(item.ticket.record.id, item.ticket.record.objective);
+      allTickets.set(item.ticket.record.id, recordTitle(item.ticket.record));
     }
   }
   const timelineProgress = latestTicketProgress(snapshot);
@@ -1085,7 +1087,7 @@ export function kanbanColumns(snapshot, activeDetail = null, options = {}) {
 
   for (const entry of tasks) {
     const taskId = entry.task.record.id;
-    const taskObjective = entry.task.record.objective;
+    const taskTitle = recordTitle(entry.task.record);
     for (const item of entry.tickets || []) {
       const record = item.ticket.record;
       const ticketId = record.id;
@@ -1115,14 +1117,13 @@ export function kanbanColumns(snapshot, activeDetail = null, options = {}) {
         kind: "ticket",
         ticketId,
         taskId,
-        taskObjective,
+        taskTitle,
         row: item.ticket,
         status: record.status,
-        objective: record.objective,
+        title: recordTitle(record),
         summary: item.ticket.display?.summary || "",
         workerId: record.worker_id,
-        sessionId: record.session_id,
-        jobs,
+          jobs,
         jobsCompleted,
         jobsTotal: jobs.length,
         activeJob,
@@ -1366,7 +1367,7 @@ export function treeScene(snapshot, options = {}) {
       const item = visibleTickets.get(ticket.ticket.record.id);
       const level = depth(item.ticketId);
       const dependsIds = item.row.record.depends || [];
-      const dependsTitles = dependsIds.map(id => allTicketRows.get(id)?.row.record.objective || id);
+      const dependsTitles = dependsIds.map(id => recordTitle(allTicketRows.get(id)?.row.record) || id);
       ticketNodes.push({
         ...item,
         x: m.paddingX,

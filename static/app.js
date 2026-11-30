@@ -29,6 +29,7 @@ import {
   formatTimestamp,
   parseRoute,
   routeUrl,
+  recordTitle,
   workRows,
   timelineRows,
   filterTimelineRows,
@@ -37,8 +38,19 @@ import {
   edgePathD,
 } from "./view-model.mjs";
 
+const CURRENT_PROTOCOL = "TTJ/1.2.0";
 const $ = id => document.getElementById(id);
 const terminal = row => ["completed", "canceled"].includes(row?.record?.status);
+
+const terminalBrowserKey = "ttj-terminal";
+let terminalBrowser = new URLSearchParams(location.search).getAll(terminalBrowserKey).includes("1");
+try {
+  if (terminalBrowser) sessionStorage.setItem(terminalBrowserKey, "1");
+  else terminalBrowser = sessionStorage.getItem(terminalBrowserKey) === "1";
+} catch {
+  // Storage can be disabled.
+}
+document.documentElement.toggleAttribute("data-terminal-browser", terminalBrowser);
 
 function getBridge() {
   return typeof window !== "undefined" && window.TTJ_BRIDGE ? window.TTJ_BRIDGE : null;
@@ -126,9 +138,9 @@ let externalThemeScheme = null;
 const state = {
   projects: [],
   workers: [],
-  sessions: [],
   snapshot: null,
   detail: null,
+  detailId: null,
   knowledgeCache: new Map(),
   view: initialRoute.view,
   treeDirection: initialTreeDir.direction,
@@ -150,7 +162,7 @@ const state = {
   ticketId: initialRoute.ticketId,
   config: {
     actor: "ttjweb",
-    protocol: "TTJ/1.1.0",
+    protocol: CURRENT_PROTOCOL,
     watch_prefix: "ttjcore",
     allowHosts: [],
     readOnly: false,
@@ -158,8 +170,9 @@ const state = {
   },
 };
 
-const isReadOnly = () => leavingProfile || Boolean(state.config?.readOnly);
+const isReadOnly = () => leavingProfile || state.config.readOnly || !isCurrentProtocol();
 const isLegacy = () => state.config.protocol === "TTJ/1.0.0";
+const isCurrentProtocol = () => state.config.protocol === CURRENT_PROTOCOL;
 const READ_ONLY_TIP = "読み取り専用モードのため操作できません";
 
 const modalState = {
@@ -183,21 +196,6 @@ let filterPopoverOpen = false;
 let generation = 0;
 let watchAbort;
 let toastTimer;
-
-const progressDraft = {
-  runId: null,
-  percent: "",
-  message: "",
-  dirty: false,
-};
-let progressSubmitting = false;
-
-function resetProgressDraft() {
-  progressDraft.runId = null;
-  progressDraft.percent = "";
-  progressDraft.message = "";
-  progressDraft.dirty = false;
-}
 
 const CANVAS_MIN_SCALE = 0.25;
 const CANVAS_MAX_SCALE = 2.2;
@@ -444,7 +442,7 @@ function createJobDot(job, { interactive = true, onClick = null, customIcons = s
   const status = job.record?.status || "todo";
   const asset = jobIconAsset(job, customIcons);
   const key = asset.key;
-  const label = `${job.record?.objective || "Job"} · ${STATUS_LABELS[status] || status}`;
+  const label = `${recordTitle(job.record) || "Job"} · ${STATUS_LABELS[status] || status}`;
   const cls = `${interactive ? "job-dot-btn" : "job-dot-static"} ${status}${key === "github" ? " icon-github" : ""}`;
   const el = node(interactive ? "button" : "span", cls);
   if (interactive) el.type = "button";
@@ -702,6 +700,12 @@ function syncFilterControls() {
   const iconChipWrap = $("filter-icon-chips");
   if (iconChipWrap) {
     const selectedIcons = new Set(state.filters.iconKeys);
+    const countLabel = $("filter-icon-count");
+    countLabel.hidden = selectedIcons.size === 0;
+    countLabel.textContent = `${selectedIcons.size} 件選択中`;
+    const focusedKey = iconChipWrap.contains(document.activeElement)
+      ? document.activeElement.dataset.iconKey
+      : null;
     const availableKeys = projectIconKeys(state.snapshot, state.customIcons);
     iconChipWrap.replaceChildren(...availableKeys.map(iconKey => {
       const selected = selectedIcons.has(iconKey);
@@ -725,6 +729,9 @@ function syncFilterControls() {
       };
       return chip;
     }));
+    if (focusedKey) {
+      [...iconChipWrap.children].find(chip => chip.dataset.iconKey === focusedKey)?.focus({ preventScroll: true });
+    }
   }
 
   const workerSelect = $("filter-worker-select");
@@ -991,9 +998,7 @@ function parseRefsTextarea(raw) {
 
 async function loadPeople() {
   if (isLegacy()) return;
-  const [workers, sessions] = await Promise.all([api("worker.list"), api("session.list")]);
-  state.workers = workers.items;
-  state.sessions = sessions.items;
+  state.workers = (await api("worker.list")).items;
 }
 
 async function loadProjects(selectId, routeSelection = null, historyMode = "replace") {
@@ -1073,11 +1078,8 @@ async function refresh(epoch = generation, historyMode = "replace") {
     : state.ticketId;
 
   if (activeTicketId && findTicketItem(activeTicketId)) {
-    const detail = await api("ticket.snapshot", { id: activeTicketId });
+    await fetchTicketDetail(activeTicketId, { render: false });
     if (epoch !== generation) return snapshot.cursor;
-    if (!state.detail || state.detail.ticket?.record?.id !== activeTicketId || detail.cursor >= state.detail.cursor) {
-      state.detail = detail;
-    }
   } else {
     state.detail = null;
   }
@@ -1087,17 +1089,24 @@ async function refresh(epoch = generation, historyMode = "replace") {
   return snapshot.cursor;
 }
 
-async function fetchTicketDetail(ticketId) {
-  if (!ticketId) return null;
+function detailTarget(ticketId) {
+  return isCurrentProtocol() && modalState.open && modalState.kind === "job" && modalState.ticketId === ticketId
+    ? modalState.id
+    : ticketId;
+}
+
+async function fetchTicketDetail(ticketId, { render: renderAfter = true } = {}) {
+  if (!ticketId) return;
   const epoch = generation;
-  const detail = await api("ticket.snapshot", { id: ticketId });
-  if (epoch !== generation) return null;
-  if (modalState.ticketId === ticketId || state.ticketId === ticketId) {
-    state.detail = detail;
-    if (modalState.open) renderDetailModal();
-    if (state.view === "kanban") renderKanban();
-  }
-  return detail;
+  const id = detailTarget(ticketId);
+  const detail = await api("ticket.snapshot", { id });
+  const selectedTicket = modalState.open ? modalState.ticketId : state.ticketId;
+  if (epoch !== generation || selectedTicket !== ticketId || detailTarget(selectedTicket) !== id) return;
+  if (state.detail && state.detailId === id && detail.cursor < state.detail.cursor) return;
+  state.detail = detail;
+  state.detailId = id;
+  if (renderAfter && modalState.open) renderDetailModal();
+  if (renderAfter && state.view === "kanban") renderKanban();
 }
 
 function switchView(view, historyMode = "push") {
@@ -1125,7 +1134,7 @@ async function watch(epoch, cursor) {
 }
 
 async function perform(method, params, ticketIdOverride = null) {
-  if (["run.start", "run.finish", "run.progress"].includes(method)) {
+  if (["run.start", "run.finish"].includes(method)) {
     const tid = ticketIdOverride || modalState.ticketId || state.ticketId;
     params = { ...params, ticket_id: tid };
   }
@@ -1598,8 +1607,8 @@ function renderTree() {
     topLeft.append(statusBadge(record.status), node("span", "card-kind", isTask ? "Task" : "Ticket"));
     top.append(topLeft, copyIdButton(record.id));
 
-    const title = node("h3", "card-title", record.objective);
-    title.title = record.objective;
+    const title = node("h3", "card-title", recordTitle(record));
+    title.title = recordTitle(record);
 
     let summaryText = item.row.display?.summary || "";
     if (!summaryText) {
@@ -1935,16 +1944,16 @@ function renderKanban() {
 
           const top = node("div", "card-top");
           const topLeft = node("div", "card-top-left");
-          const taskPill = node("span", "kanban-task-pill", card.taskObjective);
-          taskPill.title = card.taskObjective;
+          const taskPill = node("span", "kanban-task-pill", card.taskTitle);
+          taskPill.title = card.taskTitle;
           topLeft.append(statusBadge(card.status), taskPill);
           top.append(topLeft, copyIdButton(card.ticketId));
 
-          const title = node("h4", "card-title", card.objective);
-          title.title = card.objective;
+          const title = node("h4", "card-title", card.title);
+          title.title = card.title;
 
           const midSlot = node("div", "kanban-mid-slot");
-          if (card.progress && !isLegacy()) {
+          if (card.progress && state.config.protocol === "TTJ/1.1.0") {
             const hasPercent = card.progress.percent !== undefined && card.progress.percent !== null;
             const progRow = node("div", "kanban-progress-row");
             progRow.append(
@@ -2045,8 +2054,8 @@ function renderList() {
       rowEl.dataset.rowId = record.id;
 
       const head = node("div", "list-row-head");
-      const titleEl = node("div", "list-row-title", record.objective);
-      titleEl.title = record.objective;
+      const titleEl = node("div", "list-row-title", recordTitle(record));
+      titleEl.title = recordTitle(record);
       const actions = node("div", "list-row-actions");
       actions.append(copyIdButton(record.id), node("span", "row-chevron", "›"));
       head.append(statusBadge(record.status), titleEl, actions);
@@ -2226,7 +2235,6 @@ function closeDetailModal({ sync = true, historyMode = "push" } = {}) {
   modalState.ticketId = null;
   modalState.backStack = [];
   setDetailError(null);
-  resetProgressDraft();
   const dlg = $("detail-modal");
   if (dlg.open) dlg.close();
   if (wasOpen && sync) syncUrl(historyMode);
@@ -2248,7 +2256,6 @@ function openTaskDetail(taskId, { pushBack = false, historyMode = "push" } = {})
   if (pushBack) pushBackState();
   else modalState.backStack = [];
   setDetailError(null);
-  resetProgressDraft();
   state.taskId = taskId;
   state.ticketId = null;
   modalState.open = true;
@@ -2266,7 +2273,6 @@ function openTicketDetail(taskId, ticketId, { pushBack = false, historyMode = "p
   if (pushBack) pushBackState();
   else modalState.backStack = [];
   setDetailError(null);
-  if (modalState.ticketId !== ticketId) resetProgressDraft();
   const owner = findTicketItem(ticketId);
   const resolvedTaskId = taskId || owner?.taskEntry.task.record.id || state.taskId;
   state.taskId = resolvedTaskId;
@@ -2285,7 +2291,6 @@ function openTicketDetail(taskId, ticketId, { pushBack = false, historyMode = "p
 function openJobDetail(taskId, ticketId, jobId, { pushBack = false, historyMode = "push" } = {}) {
   if (panelState.open) closePanelModal({ sync: false });
   setDetailError(null);
-  resetProgressDraft();
   const jobFound = findJobItem(jobId);
   const resolvedTicketId = ticketId || jobFound?.ticketEntry?.ticket?.record?.id || state.ticketId;
   const owner = findTicketItem(resolvedTicketId);
@@ -2316,6 +2321,13 @@ function detailSection(label, ...children) {
   return sec;
 }
 
+function workContextSection(context) {
+  if (!Array.isArray(context) || !context.length) return null;
+  const list = node("ul", "detail-criteria");
+  for (const text of context) list.append(node("li", "detail-text", text));
+  return detailSection("作業文脈", list);
+}
+
 function renderTaskModal(taskId) {
   const entry = findTaskEntry(taskId);
   const body = $("detail-modal-body");
@@ -2342,7 +2354,7 @@ function renderTaskModal(taskId) {
 
   setStatusBadge($("detail-status"), record.status);
   $("detail-kind").textContent = "Task";
-  $("detail-modal-title").textContent = record.objective;
+  $("detail-modal-title").textContent = recordTitle(record);
   $("detail-modal-id").textContent = record.id;
   $("detail-copy-id").onclick = () => copyText(record.id, `IDをコピー: ${record.id}`);
 
@@ -2404,7 +2416,7 @@ function renderTaskModal(taskId) {
       rowEl.tabIndex = 0;
       rowEl.append(
         statusBadge(tr.status),
-        node("span", "modal-item-title", tr.objective),
+        node("span", "modal-item-title", recordTitle(tr)),
         copyIdButton(tr.id),
         node("span", "row-chevron", "›"),
       );
@@ -2479,7 +2491,7 @@ function renderTicketModal(ticketId) {
   const body = $("detail-modal-body");
   const editBtn = $("detail-edit");
   const delBtn = $("detail-delete");
-  const liveDetail = state.detail?.ticket?.record?.id === ticketId ? state.detail : null;
+  const liveDetail = state.detailId === ticketId ? state.detail : null;
   const ticket = liveDetail?.ticket || found?.ticketEntry?.ticket;
 
   if (!ticket) {
@@ -2503,7 +2515,7 @@ function renderTicketModal(ticketId) {
 
   setStatusBadge($("detail-status"), record.status);
   $("detail-kind").textContent = "Ticket";
-  $("detail-modal-title").textContent = record.objective;
+  $("detail-modal-title").textContent = recordTitle(record);
   $("detail-modal-id").textContent = record.id;
   $("detail-copy-id").onclick = () => copyText(record.id, `IDをコピー: ${record.id}`);
 
@@ -2516,32 +2528,6 @@ function renderTicketModal(ticketId) {
   delBtn.disabled = !isEnd || readOnly;
   delBtn.title = readOnly ? READ_ONLY_TIP : isEnd ? "Ticketを論理削除" : "完了または中止にしてから削除できます";
   delBtn.onclick = () => openDeleteTicketDialog(ticket);
-
-  const activeRunId = liveRun?.record?.id || "";
-  const existingForm = body.querySelector("#progress-form");
-  const focusedEl = existingForm && existingForm.contains(document.activeElement) ? document.activeElement : null;
-  const focusedId = focusedEl?.id || null;
-  const focusStart = focusedEl && typeof focusedEl.selectionStart === "number" ? focusedEl.selectionStart : null;
-  const focusEnd = focusedEl && typeof focusedEl.selectionEnd === "number" ? focusedEl.selectionEnd : null;
-  const keepFormValues = Boolean(
-    activeRunId && (
-      (progressDraft.dirty && progressDraft.runId === activeRunId)
-      || (existingForm && existingForm.contains(document.activeElement) && existingForm.dataset.run === activeRunId)
-    ),
-  );
-  if (progressDraft.runId && progressDraft.runId !== activeRunId) {
-    resetProgressDraft();
-  }
-  const savedPercent = keepFormValues
-    ? (progressDraft.dirty && progressDraft.runId === activeRunId
-      ? progressDraft.percent
-      : existingForm?.querySelector("#percent-input")?.value ?? "")
-    : null;
-  const savedMessage = keepFormValues
-    ? (progressDraft.dirty && progressDraft.runId === activeRunId
-      ? progressDraft.message
-      : existingForm?.querySelector("#message-input")?.value ?? "")
-    : null;
 
   const sections = [];
 
@@ -2561,7 +2547,7 @@ function renderTicketModal(ticketId) {
     rowEl.append(
       createJobDot(job, { interactive: false }),
       statusBadge(job.record.status),
-      node("span", "modal-item-title", job.record.objective),
+      node("span", "modal-item-title", recordTitle(job.record)),
       copyIdButton(job.record.id),
       node("span", "row-chevron", "›"),
     );
@@ -2577,11 +2563,11 @@ function renderTicketModal(ticketId) {
   }
   sections.push(detailSection("Job一覧 · 上から順に実行", jobList));
 
-  // Current Job Run Progress & Execution Controls
+  // Current Job and Run controls
   if (liveJob && isLegacy()) {
     const activity = node("div", "modal-row-list");
     const current = node("div", "modal-item-row");
-    current.append(statusBadge(liveJob.record.status), node("span", "modal-item-title", liveJob.record.objective));
+    current.append(statusBadge(liveJob.record.status), node("span", "modal-item-title", recordTitle(liveJob.record)));
     activity.append(current);
     if (liveRun) {
       const runStatus = liveRun.active ? "実行中" : liveRun.record.ended ? "終了" : "停止・未確認";
@@ -2596,7 +2582,7 @@ function renderTicketModal(ticketId) {
     const runTitle = node("div", "run-card-title");
     runTitle.append(
       createJobDot(liveJob, { interactive: false }),
-      node("span", "", liveJob.record.objective),
+      node("span", "", recordTitle(liveJob.record)),
     );
     runHeader.append(runTitle, statusBadge(liveJob.record.status));
     runCard.append(runHeader);
@@ -2612,145 +2598,21 @@ function renderTicketModal(ticketId) {
       || ["paused", "blocked"].includes(record.status)
       || ["paused", "blocked"].includes(liveJob.record.status)
       || liveRun?.constraints?.stop_requested;
-    const percent = active ? liveRun.progress?.percent : undefined;
-
-    const progBox = node("div", "progress-box");
-    const progTop = node("div", "progress-top");
-    progTop.append(
-      node("span", "", held ? "停止・保留の状態を確認してください" : "Runの進捗"),
-      node("strong", "", percent !== undefined && percent !== null ? `${percent}%` : active ? "未定" : liveRun ? "Run終了" : "未実行"),
-    );
-    progBox.append(progTop);
-
-    const progBar = document.createElement("progress");
-    progBar.max = 100;
-    progBar.hidden = !active;
-    if (percent !== undefined && percent !== null) progBar.value = percent;
-    progBox.append(progBar);
-
-    progBox.append(node("p", "progress-msg", liveRun?.progress?.message || (active ? "報告を待っています。" : "Runを開始すると、進捗を記録できます。")));
-    runCard.append(progBox);
-
-    const progForm = node("form", "progress-form");
-    progForm.id = "progress-form";
-    progForm.dataset.run = liveRun?.record?.id || "";
-
-    const pctLabel = node("label", "", "進捗率（%）");
-    const pctInput = document.createElement("input");
-    pctInput.id = "percent-input";
-    pctInput.type = "number";
-    pctInput.min = "0";
-    pctInput.max = "100";
-    pctInput.step = "1";
-    pctInput.placeholder = "未定";
-    pctInput.value = keepFormValues && savedPercent !== null ? savedPercent : (liveRun?.progress?.percent ?? "");
-    pctInput.disabled = !active || readOnly;
-    pctLabel.append(pctInput);
-
-    const msgLabel = node("label", "", "いま行っていること");
-    const msgInput = document.createElement("input");
-    msgInput.id = "message-input";
-    msgInput.type = "text";
-    msgInput.placeholder = "例：テスト結果を確認中";
-    msgInput.value = keepFormValues && savedMessage !== null ? savedMessage : (liveRun?.progress?.message ?? "");
-    msgInput.disabled = !active || readOnly;
-    msgLabel.append(msgInput);
-
-    const syncProgressDraft = () => {
-      progressDraft.runId = activeRunId;
-      progressDraft.percent = pctInput.value;
-      progressDraft.message = msgInput.value;
-      progressDraft.dirty = true;
-    };
-    pctInput.addEventListener("input", syncProgressDraft);
-    msgInput.addEventListener("input", syncProgressDraft);
-
-    const reportBtn = node("button", "btn secondary", "進捗を報告");
-    reportBtn.type = "submit";
-    reportBtn.disabled = !active || readOnly || progressSubmitting;
-    if (readOnly) reportBtn.title = READ_ONLY_TIP;
-
-    progForm.append(pctLabel, msgLabel, reportBtn);
-    progForm.onsubmit = async event => {
-      event.preventDefault();
-      const currentRun = state.detail?.ticket?.record?.id === ticketId && state.detail?.run?.active
-        ? state.detail.run
-        : liveRun;
-      if (!currentRun || !currentRun.active || progressSubmitting) return;
-
-      const pctRaw = pctInput.value.trim();
-      let nextPercent = null;
-      if (pctRaw !== "") {
-        const parsed = Number(pctRaw);
-        if (!Number.isInteger(parsed) || parsed < 0 || parsed > 100) {
-          showError(new Error("進捗率（%）は 0〜100 の整数で入力してください。"));
-          return;
-        }
-        nextPercent = parsed;
-      }
-
-      const trimmedMsg = msgInput.value.trim();
-      if (/[\x00-\x1f\x7f-\x9f]/.test(trimmedMsg)) {
-        showError(new Error("「いま行っていること」に改行や制御文字は含められません。"));
-        return;
-      }
-      if (new TextEncoder().encode(trimmedMsg).length > 2048) {
-        showError(new Error("「いま行っていること」は 2048 バイト以内で入力してください。"));
-        return;
-      }
-      const nextMessage = trimmedMsg || null;
-
-      const prevPercent = currentRun.progress?.percent ?? null;
-      const prevMessage = currentRun.progress?.message ?? null;
-      if (nextPercent === prevPercent && nextMessage === prevMessage) {
-        setDetailError(null);
-        if (nextPercent === null && nextMessage === null) {
-          showToast("進捗率（%）または「いま行っていること」を入力してから報告してください");
-          msgInput.focus();
-        } else {
-          showToast("現在と同じ進捗内容のため変更はありません（値を変更するとタイムラインに記録されます）");
-        }
-        return;
-      }
-
-      setDetailError(null);
-      progressSubmitting = true;
-      reportBtn.disabled = true;
-      try {
-        const prevRevision = currentRun.revision;
-        const updated = await api("run.progress", {
-          id: currentRun.record.id,
-          revision: prevRevision,
-          percent: nextPercent,
-          message: nextMessage,
-          ticket_id: ticketId,
-        });
-        clearError();
-        resetProgressDraft();
-        progressSubmitting = false;
-        await refresh(generation, "replace");
-        if (updated && updated.revision !== undefined && updated.revision === prevRevision) {
-          showToast("現在と同じ進捗内容のため変更はありませんでした");
-        } else if (nextPercent === null && nextMessage === null) {
-          showToast("進捗表示をクリアしました（タイムラインに記録）");
-        } else {
-          showToast("進捗を報告しました（タイムラインに記録）");
-        }
-      } catch (error) {
-        progressSubmitting = false;
-        showError(error);
-        await refresh(generation, "replace").catch(() => {});
-      } finally {
-        progressSubmitting = false;
-        const stillActive = Boolean(state.detail?.ticket?.record?.id === ticketId && state.detail?.run?.active);
-        const liveBtn = $("detail-modal-body")?.querySelector("#progress-form button[type='submit']");
-        if (liveBtn) liveBtn.disabled = !stillActive || isReadOnly();
-        reportBtn.disabled = !stillActive || isReadOnly();
-      }
-    };
-    runCard.append(progForm);
+    const runStatus = active ? "Run実行中" : liveRun ? "Run終了" : "Run未記録";
+    runCard.append(node("p", "detail-text", held ? "停止・保留の状態を確認してください。" : runStatus));
 
     const execActions = node("div", "modal-actions");
+    const startJobBtn = node("button", "btn secondary sm", "Jobを開始");
+    startJobBtn.type = "button";
+    startJobBtn.disabled = readOnly || active || held || liveJob.record.status !== "todo" || !["todo", "doing"].includes(record.status);
+    if (readOnly) startJobBtn.title = READ_ONLY_TIP;
+    startJobBtn.onclick = () => perform("status.set", {
+      id: liveJob.record.id,
+      revision: liveJob.revision,
+      status: "doing",
+      reason: "Jobを開始する",
+    }).catch(showError);
+
     const startBtn = node("button", "btn primary sm", "Runを開始");
     startBtn.type = "button";
     startBtn.disabled = readOnly || active || held || !["todo", "doing"].includes(liveJob.record.status) || !["todo", "doing"].includes(record.status);
@@ -2769,11 +2631,15 @@ function renderTicketModal(ticketId) {
     if (readOnly) completeJobBtn.title = READ_ONLY_TIP;
     completeJobBtn.onclick = () => openCompletionDialog(liveJob, "Job");
 
+    if (isCurrentProtocol()) execActions.append(startJobBtn);
     execActions.append(startBtn, finishBtn, completeJobBtn);
     runCard.append(execActions);
 
     sections.push(detailSection("現在Jobの実行", runCard));
   }
+
+  const context = workContextSection(liveDetail?.context);
+  if (context) sections.push(context);
 
   // Metadata sections
   if (record.resume) {
@@ -2795,9 +2661,7 @@ function renderTicketModal(ticketId) {
     sections.push(detailSection("中止理由", node("p", "detail-text", record.cancel_reason)));
   }
 
-  const person = ticketAssignee(record);
-  const assigneeText = !isLegacy() && record.session_id ? `${person}（${record.session_id}）` : person;
-  sections.push(detailSection("担当", node("p", "detail-text", assigneeText)));
+  sections.push(detailSection("担当", node("p", "detail-text", ticketAssignee(record))));
 
   const depends = record.depends || [];
   if (depends.length) {
@@ -2811,7 +2675,7 @@ function renderTicketModal(ticketId) {
         depRow.tabIndex = 0;
         depRow.append(
           statusBadge(depRec.status),
-          node("span", "modal-item-title", depRec.objective),
+          node("span", "modal-item-title", recordTitle(depRec)),
           node("span", "row-chevron", "›"),
         );
         depRow.onclick = () => openTicketDetail(depFound.taskEntry.task.record.id, depId, { pushBack: true });
@@ -2860,19 +2724,7 @@ function renderTicketModal(ticketId) {
   sections.push(footerBar);
 
   body.replaceChildren(...sections);
-  if (focusedId) {
-    const nextFocus = body.querySelector(`#${focusedId}`);
-    if (nextFocus && !nextFocus.disabled) {
-      nextFocus.focus({ preventScroll: true });
-      if (focusStart !== null && focusEnd !== null && typeof nextFocus.setSelectionRange === "function") {
-        try {
-          nextFocus.setSelectionRange(focusStart, focusEnd);
-        } catch {
-          // Ignore for input types (e.g. number) that reject setSelectionRange
-        }
-      }
-    }
-  }
+
 }
 
 function renderJobModal(jobId) {
@@ -2881,7 +2733,7 @@ function renderJobModal(jobId) {
   $("detail-edit").hidden = true;
   $("detail-delete").hidden = true;
 
-  const liveDetail = state.detail?.ticket?.record?.id === modalState.ticketId ? state.detail : null;
+  const liveDetail = state.detailId === detailTarget(modalState.ticketId) ? state.detail : null;
   const liveJob = liveDetail?.job?.record?.id === jobId ? liveDetail.job : null;
   const job = liveJob || found?.job;
 
@@ -2898,17 +2750,17 @@ function renderJobModal(jobId) {
 
   setStatusBadge($("detail-status"), record.status);
   $("detail-kind").textContent = "Job";
-  $("detail-modal-title").textContent = record.objective;
+  $("detail-modal-title").textContent = recordTitle(record);
   $("detail-modal-id").textContent = record.id;
   $("detail-copy-id").onclick = () => copyText(record.id, `IDをコピー: ${record.id}`);
 
   const sections = [];
 
-  sections.push(detailSection("目標", node("p", "detail-text", record.objective)));
-
   if (job.display?.summary) {
     sections.push(detailSection("補足メモ", node("p", "detail-text", job.display.summary)));
   }
+  const context = workContextSection(liveDetail?.context);
+  if (context) sections.push(context);
 
   if (record.instructions) {
     sections.push(detailSection("手順", node("p", "detail-text", record.instructions)));
@@ -3147,6 +2999,11 @@ function renderSettingsPanel() {
       location.replace(next);
     };
     sections.push(detailSection("Core プロファイル", select, status));
+  } else {
+    const help = isOrcaPanelMode()
+      ? "接続先はサーバーの「起動設定」にある「--home パス」で指定できます。"
+      : "このサーバーは接続先が固定されています。設定から切り替えるには、サーバー起動時に --profiles で接続先を登録してください。";
+    sections.push(detailSection("Core プロファイル", node("p", "helper", help)));
   }
 
   // 1. Theme
@@ -3185,7 +3042,7 @@ function renderSettingsPanel() {
   const readOnly = isReadOnly();
   const authEnabled = Boolean(state.config.authEnabled);
   const allowHosts = Array.isArray(state.config.allowHosts) ? state.config.allowHosts : [];
-  addInfo("プロトコル", state.config.protocol || "TTJ/1.1.0");
+  addInfo("プロトコル", state.config.protocol || CURRENT_PROTOCOL);
   addInfo("管理主体（actor）", state.config.actor || "ttjweb");
   addInfo("接続モード", readOnly ? "読み取り専用（Read-only）" : "読み書き可能");
   addInfo("トークン認証", authEnabled ? "有効" : "無効（ローカル / Tailnet 限定）");
@@ -3226,7 +3083,7 @@ function renderSettingsPanel() {
   const gallery = node("div", "icon-gallery");
   for (const opt of JOB_ICON_OPTIONS) {
     const row = node("div", "icon-gallery-row");
-    const preview = createJobDot({ record: { status: "completed", objective: opt.value }, display: { icon: opt.value } }, { interactive: false });
+    const preview = createJobDot({ record: { status: "completed", title: opt.value }, display: { icon: opt.value } }, { interactive: false });
     const desc = opt.label.includes("—") ? opt.label.split("—")[1].trim() : opt.label;
     const filename = (DEFAULT_ICONS[opt.value] || "").split("/").pop();
     row.append(
@@ -3241,7 +3098,7 @@ function renderSettingsPanel() {
   for (const [key, entry] of Object.entries(state.customIcons).sort(([a], [b]) => a.localeCompare(b))) {
     const row = node("div", "icon-gallery-row");
     row.dataset.customIconKey = key;
-    const preview = createJobDot({ record: { status: "completed", objective: key }, display: { icon: key } }, { interactive: false });
+    const preview = createJobDot({ record: { status: "completed", title: key }, display: { icon: key } }, { interactive: false });
     const desc = entry.label || "カスタムアイコン";
     const sourceLabel = entry.sourceName || (entry.src.startsWith("data:image/png") ? "upload.png" : entry.src.startsWith("data:image/svg") ? "upload.svg" : entry.src.split("/").pop());
     const actions = node("div", "icon-gallery-actions");
@@ -3269,7 +3126,7 @@ function renderSettingsPanel() {
   iconSec.append(gallery);
   sections.push(iconSec);
 
-  // 5. Project & Worker / Session Management shortcuts
+  // 5. Project & Worker Management shortcuts
   const mgmtWrap = node("div", "modal-actions");
   const project = state.snapshot?.project;
   const projectDeletable = Boolean(project) && canDeleteProject(state.snapshot) && !readOnly;
@@ -3292,7 +3149,7 @@ function renderSettingsPanel() {
         : "配下のTask・Ticketをすべて完了または中止にしてから削除できます";
   deleteProjBtn.onclick = () => openDeleteProjectDialog(project);
 
-  const peopleBtn = node("button", "btn secondary sm", "Worker / Session 管理を開く");
+  const peopleBtn = node("button", "btn secondary sm", "Worker 管理を開く");
   peopleBtn.type = "button";
   peopleBtn.onclick = () => openPeoplePanel();
 
@@ -3406,8 +3263,8 @@ function renderKnowledgeDetailPanel() {
 
   const sections = [
     detailSection("内容", node("p", "detail-text", rec.content || "")),
-    detailSection("根拠", node("p", "detail-text", rec.basis || "")),
   ];
+  if (rec.basis) sections.push(detailSection("根拠", node("p", "detail-text", rec.basis)));
 
   if (rec.supersedes) {
     const prev = items.find(k => k.record.id === rec.supersedes) || state.knowledgeCache.get(rec.supersedes);
@@ -3449,19 +3306,18 @@ function renderKnowledgeDetailPanel() {
 
       const supersedeBtn = node("button", "btn secondary sm", "過去にする");
       supersedeBtn.type = "button";
-      supersedeBtn.onclick = () => openUpdateKnowledgeStatusDialog(entry, "supersed");
+      supersedeBtn.onclick = () => openRetireKnowledgeDialog(entry);
 
-      actions.append(replaceBtn, supersedeBtn);
+      const editBtn = node("button", "btn secondary sm", "本文を訂正");
+      editBtn.type = "button";
+      editBtn.onclick = () => openCorrectKnowledgeDialog(entry);
+      actions.append(replaceBtn, editBtn, supersedeBtn);
     } else {
-      const reactivateBtn = node("button", "btn primary sm", "再採用する");
-      reactivateBtn.type = "button";
-      reactivateBtn.onclick = () => openUpdateKnowledgeStatusDialog(entry, "active");
-
       const delBtn = node("button", "btn danger sm", "削除");
       delBtn.type = "button";
       delBtn.onclick = () => openDeleteKnowledgeDialog(entry);
 
-      actions.append(reactivateBtn, delBtn);
+      actions.append(delBtn);
     }
     sections.push(detailSection("操作", actions));
   } else if (entry.deleted || entry.fromTimelineFallback) {
@@ -3472,7 +3328,7 @@ function renderKnowledgeDetailPanel() {
 }
 
 function renderPeoplePanel() {
-  $("panel-modal-title").textContent = "Worker / Session 管理";
+  $("panel-modal-title").textContent = "Worker 管理";
   $("panel-back").hidden = true;
   $("panel-badge").hidden = true;
   $("panel-actions").replaceChildren();
@@ -3498,12 +3354,11 @@ function renderPeoplePanel() {
     const wList = node("div", "modal-row-list");
     for (const worker of state.workers) {
       const rec = worker.record;
-      const activeSessions = state.sessions.filter(s => s.record.worker_id === rec.id && !s.record.ended).length;
       const row = node("div", "manage-row");
       const main = node("div", "manage-row-main");
       const title = node("div", "manage-row-title");
       title.append(node("span", "", rec.name));
-      main.append(title, node("div", "manage-row-meta", `${rec.id} · 稼働Session ${activeSessions}件`));
+      main.append(title, node("div", "manage-row-meta", rec.id));
 
       const acts = node("div", "manage-row-actions");
       const renameBtn = node("button", "btn secondary sm", "名称変更");
@@ -3525,58 +3380,6 @@ function renderPeoplePanel() {
     workerSec.append(wList);
   }
   sections.push(workerSec);
-
-  // Sessions section
-  const sessionSec = node("section", "detail-section");
-  const sessionHead = node("div", "section-header-row");
-  sessionHead.append(node("div", "detail-section-label", `Session（作業枠 · ${state.sessions.length}件）`));
-  const addSessionBtn = node("button", "btn secondary sm", "Sessionを追加");
-  addSessionBtn.type = "button";
-  addSessionBtn.disabled = readOnly || state.workers.length === 0;
-  addSessionBtn.title = readOnly ? READ_ONLY_TIP : state.workers.length ? "既存Workerに新しいSessionを作成" : "先にWorkerを作成してください";
-  addSessionBtn.onclick = () => openCreateSessionDialog();
-  sessionHead.append(addSessionBtn);
-  sessionSec.append(sessionHead);
-
-  if (!state.sessions.length) {
-    sessionSec.append(node("p", "detail-text", "まだSessionがありません。"));
-  } else {
-    const sList = node("div", "modal-row-list");
-    for (const session of state.sessions) {
-      const rec = session.record;
-      const ended = Boolean(rec.ended);
-      const row = node("div", "manage-row");
-      const main = node("div", "manage-row-main");
-      const title = node("div", "manage-row-title");
-      const badge = node("span", "status-badge " + (ended ? "supersed" : "active"), ended ? "終了済" : "稼働中");
-      title.append(badge, node("span", "", workerName(rec.worker_id)));
-      const metaParts = [
-        rec.id,
-        rec.started ? `開始 ${formatTimestamp(rec.started, state.timeZone)}` : "",
-        rec.ended ? `終了 ${formatTimestamp(rec.ended, state.timeZone)}` : "",
-      ].filter(Boolean);
-      main.append(title, node("div", "manage-row-meta", metaParts.join(" · ")));
-
-      const acts = node("div", "manage-row-actions");
-      const endBtn = node("button", "btn secondary sm", "終了を記録");
-      endBtn.type = "button";
-      endBtn.disabled = ended || readOnly;
-      endBtn.title = readOnly ? READ_ONLY_TIP : ended ? "既に終了済みのSessionです" : "このSessionに終了時刻を記録します";
-      endBtn.onclick = () => openEndSessionDialog(session);
-
-      const delBtn = node("button", "btn danger sm", "削除");
-      delBtn.type = "button";
-      delBtn.disabled = readOnly;
-      if (readOnly) delBtn.title = READ_ONLY_TIP;
-      delBtn.onclick = () => openDeleteSessionDialog(session);
-
-      acts.append(endBtn, delBtn);
-      row.append(main, acts);
-      sList.append(row);
-    }
-    sessionSec.append(sList);
-  }
-  sections.push(sessionSec);
 
   $("panel-modal-body").replaceChildren(...sections);
 }
@@ -3901,7 +3704,7 @@ function openCustomIconDialog(existingKey = null) {
         previewDots.replaceChildren(
           ...["todo", "doing", "completed", "blocked"].map(status =>
             createJobDot(
-              { record: { status, objective: "プレビュー" }, display: { icon: targetKey } },
+              { record: { status, title: "プレビュー" }, display: { icon: targetKey } },
               { interactive: false, customIcons: tempMap },
             ),
           ),
@@ -4036,14 +3839,14 @@ function openDeleteCustomIconDialog(key) {
 /* --- Task CRUD --- */
 function openNewTaskDialog() {
   openDialog("Taskを追加", [
-    { name: "objective", label: "目標（タイトル・必須）", placeholder: "何を達成したいか" },
+    { name: "title", label: "題名（必須）", placeholder: "作業を識別する題名" },
     { name: "summary", label: "カード補足メモ（任意・1行）", required: false, placeholder: "省略可：カード下段に表示する短い補足" },
     { name: "criteria", label: "完了条件（1行に1つ）", type: "textarea" },
     { name: "deadline", label: "期限（任意・例: 2026-12-31 18:00 または RFC3339）", required: false, placeholder: "2026-12-31 18:00" },
   ], async values => {
-    const objective = requireText(values.objective, "目標（タイトル）");
+    const title = requireText(values.title, "題名");
     const criteria = requireLines(values.criteria, "完了条件");
-    const record = { objective, criteria };
+    const record = { title, criteria };
     const deadline = parseDeadlineInput(values.deadline);
     if (deadline) record.deadline = deadline;
     const params = { parent: state.projectId, record };
@@ -4060,17 +3863,17 @@ function openNewTaskDialog() {
 function openEditTaskDialog(task) {
   const rec = task.record;
   openDialog("Taskを編集", [
-    { name: "objective", label: "目標（タイトル・必須）", value: rec.objective, placeholder: "何を達成したいか" },
+    { name: "title", label: "題名（必須）", value: recordTitle(rec), placeholder: "作業を識別する題名" },
     { name: "summary", label: "カード補足メモ（任意・1行）", required: false, value: task.display?.summary || "", placeholder: "省略可：カード下段に表示する短い補足" },
     { name: "criteria", label: "完了条件（1行に1つ）", type: "textarea", value: (rec.criteria || []).join("\n") },
     { name: "deadline", label: "期限（空欄で解除・例: 2026-12-31 18:00）", required: false, value: rec.deadline || "" },
     { name: "reason", label: "変更理由", placeholder: "例：目標と完了条件を明確にする" },
   ], async values => {
-    const objective = requireText(values.objective, "目標（タイトル）");
+    const title = requireText(values.title, "題名");
     const criteria = requireLines(values.criteria, "完了条件");
     const reason = requireText(values.reason, "変更理由");
     const patch = {
-      objective,
+      title,
       criteria,
       deadline: parseDeadlineInput(values.deadline),
     };
@@ -4116,7 +3919,7 @@ function openDeleteTaskDialog(task) {
     showToast("Taskを論理削除しました");
   }, "論理削除する", container => {
     container.prepend(node("div", "danger-callout",
-      `対象Task「${task.record.objective}」と配下のTicket・Jobを一覧から除外します。履歴と依存参照は保持されます。`));
+      `対象Task「${recordTitle(task.record)}」と配下のTicket・Jobを一覧から除外します。履歴と依存参照は保持されます。`));
   }, { danger: true });
 }
 
@@ -4139,71 +3942,154 @@ function openPurgeTaskDialog(task) {
         "このTaskと配下のすべてのTicket・Job・Runを完全に削除します。元には戻せません。要約履歴とProjectのKnowledgeは残ります。他Taskから参照中の場合は削除できません。"),
     );
     const box = container.querySelector(".fixed-plan-box");
-    box.append(node("strong", "", task.record.objective), node("small", "", task.record.id));
+    box.append(node("strong", "", recordTitle(task.record)), node("small", "", task.record.id));
   }, { danger: true });
 }
 
 /* --- Ticket CRUD --- */
 function buildDependsEditor(initialIds = [], excludeTicketId = null) {
   const editor = node("div", "dep-editor");
-  const normalizedInitial = parseDependsInput(initialIds);
-
-  const idsInput = document.createElement("textarea");
+  const selected = new Set(parseDependsInput(initialIds));
+  const candidates = new Map(allProjectTickets()
+    .map(({ ticketEntry }) => ticketEntry.ticket.record)
+    .filter(record => record.id !== excludeTicketId)
+    .map(record => [record.id, record]));
+  const idsInput = document.createElement("input");
+  idsInput.type = "hidden";
   idsInput.name = "depends_ids";
-  idsInput.className = "dep-ids-input";
-  idsInput.rows = 2;
-  idsInput.placeholder = "例：tkt-xxxxxxxx-1, tkt-xxxxxxxx-2（カンマ・空白・改行区切りで直接入力可）";
-  idsInput.value = normalizedInitial.join(", ");
-
-  const helper = node(
-    "p",
-    "helper",
-    "tkt-... ID を直接入力するか、下の現在Project内候補から選択できます（双方向連動・別ProjectのIDも入力可）。",
-  );
-
+  const anchor = node("div", "dep-picker-anchor");
+  const toggle = node("button", "btn secondary dep-picker-toggle", "先行チケットを選択");
+  toggle.type = "button";
+  toggle.setAttribute("aria-expanded", "false");
+  toggle.setAttribute("aria-controls", "depends-picker");
+  const picker = node("div", "dep-picker");
+  picker.id = "depends-picker";
+  picker.hidden = true;
+  const search = document.createElement("input");
+  search.type = "search";
+  search.setAttribute("aria-label", "先行チケットを検索");
+  search.placeholder = "題名・チケット ID で検索";
   const list = node("div", "dep-checklist");
-  const checkboxes = [];
-  const selected = new Set(normalizedInitial);
-  const candidates = allProjectTickets().filter(({ ticketEntry }) => ticketEntry.ticket.record.id !== excludeTicketId);
+  list.setAttribute("role", "group");
+  list.setAttribute("aria-label", "先行チケットの候補");
+  const selection = node("ul", "dep-selected");
+  selection.setAttribute("aria-label", "選択中の先行チケット");
 
-  const syncCheckboxesFromInput = () => {
-    const idSet = new Set(parseDependsInput(idsInput.value));
-    for (const cb of checkboxes) {
-      cb.checked = idSet.has(cb.value);
-    }
-  };
-
-  if (!candidates.length) {
-    list.append(node("p", "helper", "このProject内に選択できる他のTicketがありません（上の入力欄へ別Projectの tkt-... ID を直接入力できます）。"));
-  } else {
-    for (const { ticketEntry } of candidates) {
-      const rec = ticketEntry.ticket.record;
-      const item = node("label", "dep-check-item");
-      const cb = document.createElement("input");
-      cb.type = "checkbox";
-      cb.value = rec.id;
-      cb.checked = selected.has(rec.id);
-      cb.addEventListener("change", () => {
-        const currentIds = parseDependsInput(idsInput.value);
-        const nextIds = cb.checked
-          ? (currentIds.includes(rec.id) ? currentIds : [...currentIds, rec.id])
-          : currentIds.filter(id => id !== rec.id);
-        idsInput.value = nextIds.join(", ");
-      });
-      checkboxes.push(cb);
-      item.append(
-        cb,
-        statusBadge(rec.status),
-        node("span", "dep-check-id", rec.id),
-        node("span", "dep-check-sep", "·"),
-        node("span", "dep-check-title", rec.objective),
-      );
-      list.append(item);
-    }
+  function renderSelection() {
+    idsInput.value = [...selected].join(", ");
+    selection.hidden = selected.size === 0;
+    selection.replaceChildren(...[...selected].map((id, index) => {
+      const record = candidates.get(id);
+      const title = record ? recordTitle(record) : id;
+      const row = node("li", "dep-selected-row");
+      const titleEl = node("span", "dep-check-title", title);
+      titleEl.title = record ? `${title} · ${id}` : id;
+      const remove = node("button", "btn secondary sm", "解除");
+      remove.type = "button";
+      remove.setAttribute("aria-label", `${title} の選択を解除`);
+      remove.onclick = () => {
+        setSelected(id, false);
+        const nextRow = selection.children[Math.min(index, selection.children.length - 1)];
+        (nextRow?.querySelector("button") || toggle).focus();
+      };
+      row.append(titleEl, remove);
+      return row;
+    }));
   }
 
-  idsInput.addEventListener("input", syncCheckboxesFromInput);
-  editor.append(idsInput, helper, list);
+  function setSelected(id, checked) {
+    if (checked) selected.add(id);
+    else selected.delete(id);
+    for (const input of list.querySelectorAll('input[type="checkbox"]')) {
+      if (input.value === id) input.checked = checked;
+    }
+    renderSelection();
+  }
+
+  function renderCandidates() {
+    const query = search.value.trim();
+    const folded = query.toLowerCase();
+    const matches = [...candidates.values()].filter(record =>
+      record.id.toLowerCase().includes(folded) || recordTitle(record).toLowerCase().includes(folded),
+    );
+    const options = matches.map(record => ({ id: record.id, title: recordTitle(record), status: record.status }));
+    if (!candidates.has(query) && query !== excludeTicketId && /^tkt-(?:[a-zA-Z0-9]{6}|[a-zA-Z0-9]{8})-[1-9][0-9]*$/.test(query)) {
+      options.push({ id: query, title: query });
+    }
+    list.replaceChildren(...options.map(({ id, title, status }) => {
+      const item = node("label", "dep-check-item");
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.value = id;
+      input.checked = selected.has(id);
+      input.onchange = () => setSelected(id, input.checked);
+      const text = node("span", "dep-check-text");
+      text.append(node("span", "dep-check-title", title));
+      if (status) text.append(node("small", "dep-check-id", id));
+      item.append(input, text);
+      if (status) item.append(statusBadge(status));
+      return item;
+    }));
+    if (!options.length) list.append(node("p", "helper", "該当するチケットはありません。"));
+  }
+
+  const dialog = $("dialog");
+  const fields = $("dialog-fields");
+  let openEvents;
+  function closePicker(returnFocus = false) {
+    openEvents?.abort();
+    picker.hidden = true;
+    toggle.setAttribute("aria-expanded", "false");
+    if (returnFocus) toggle.focus();
+  }
+
+  toggle.onclick = () => {
+    if (!picker.hidden) {
+      closePicker(true);
+      return;
+    }
+    picker.hidden = false;
+    toggle.setAttribute("aria-expanded", "true");
+    search.value = "";
+    renderCandidates();
+    const positionPicker = () => {
+      const bounds = fields.getBoundingClientRect();
+      const button = toggle.getBoundingClientRect();
+      const above = button.top - bounds.top;
+      const below = bounds.bottom - button.bottom;
+      const openAbove = below < 224 && above > below;
+      picker.classList.toggle("opens-above", openAbove);
+      picker.style.maxHeight = `${Math.min(224, Math.max(0, (openAbove ? above : below) - 8))}px`;
+    };
+    positionPicker();
+    openEvents = new AbortController();
+    const { signal } = openEvents;
+    dialog.addEventListener("click", event => {
+      if (!anchor.contains(event.target)) closePicker();
+    }, { signal });
+    dialog.addEventListener("close", () => closePicker(), { signal });
+    fields.addEventListener("scroll", positionPicker, { signal });
+    window.addEventListener("resize", positionPicker, { signal });
+    search.focus({ preventScroll: true });
+  };
+  anchor.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !picker.hidden) {
+      event.preventDefault();
+      event.stopPropagation();
+      closePicker(true);
+    }
+  });
+  anchor.addEventListener("focusout", event => {
+    if (event.relatedTarget && !anchor.contains(event.relatedTarget)) closePicker();
+  });
+  search.addEventListener("input", renderCandidates);
+  search.addEventListener("keydown", event => {
+    if (event.key === "Enter" && !event.isComposing) event.preventDefault();
+  });
+  picker.append(search, list);
+  anchor.append(toggle, picker);
+  editor.append(idsInput, anchor, selection);
+  renderSelection();
   return editor;
 }
 
@@ -4219,18 +4105,12 @@ function openNewTicketDialog(preferredTaskId = null) {
       ? state.taskId
       : availableTasks[0].task.record.id;
 
-  const activeSessionsFor = workerId => state.sessions.filter(s => s.record.worker_id === workerId && !s.record.ended);
-  const preferredWorker = state.workers.find(w => activeSessionsFor(w.record.id).length > 0) || state.workers[0] || null;
-  const defaultWorkerChoice = preferredWorker ? preferredWorker.record.id : "__new__";
+  const defaultWorkerChoice = state.workers[0]?.record.id || "__new__";
+  let workerSelectEl;
+  let newWorkerWrapEl;
+  let newWorkerInputEl;
 
-  let workerSelectEl = null;
-  let newWorkerWrapEl = null;
-  let newWorkerInputEl = null;
-  let sessionSelectEl = null;
-  let sessionHelperEl = null;
-
-  const populateWorkerAndSessionOptions = (selectedWorker = defaultWorkerChoice) => {
-    if (!workerSelectEl || !sessionSelectEl) return;
+  const populateWorkerOptions = (selectedWorker = defaultWorkerChoice) => {
     const workerOpts = [
       ...state.workers.map(w => ({
         value: w.record.id,
@@ -4243,47 +4123,10 @@ function openNewTicketDialog(preferredTaskId = null) {
       el.value = opt.value;
       return el;
     }));
-    const validWorker = workerOpts.some(o => o.value === selectedWorker) ? selectedWorker : "__new__";
-    workerSelectEl.value = validWorker;
-
-    const isNewWorker = validWorker === "__new__";
-    if (newWorkerWrapEl) newWorkerWrapEl.hidden = !isNewWorker;
-    if (newWorkerInputEl) newWorkerInputEl.required = isNewWorker;
-
-    if (isNewWorker) {
-      sessionSelectEl.replaceChildren((() => {
-        const el = node("option", "", "自動で新しい Session を作成（確定時に自動発行）");
-        el.value = "__auto_new__";
-        return el;
-      })());
-      sessionSelectEl.value = "__auto_new__";
-      if (sessionHelperEl) {
-        sessionHelperEl.textContent = "確定時に新しい Worker と Session を自動作成して Ticket に割り当てます。";
-      }
-      return;
-    }
-
-    const active = activeSessionsFor(validWorker);
-    const sessionOpts = active.length
-      ? [
-        { value: "__auto__", label: `自動（稼働中 Session を使用: ${active[0].record.id}）` },
-        { value: "__auto_new__", label: "新しい Session を自動作成" },
-        ...active.map(s => ({ value: s.record.id, label: `既存 Session を使用: ${s.record.id}` })),
-      ]
-      : [
-        { value: "__auto__", label: "自動で新しい Session を作成（未終了 Session なし）" },
-      ];
-    sessionSelectEl.replaceChildren(...sessionOpts.map(opt => {
-      const el = node("option", "", opt.label);
-      el.value = opt.value;
-      return el;
-    }));
-    sessionSelectEl.value = "__auto__";
-    if (sessionHelperEl) {
-      sessionHelperEl.textContent = active.length
-        ? "既定の「自動」のまま確定できます。新規 Session の自動作成や既存 Session の選択も可能です。"
-        : "選択した Worker に未終了 Session がないため、確定時に新しい Session を自動作成します。";
-    }
+    workerSelectEl.value = workerOpts.some(o => o.value === selectedWorker) ? selectedWorker : "__new__";
+    const isNewWorker = workerSelectEl.value === "__new__";
+    newWorkerWrapEl.hidden = !isNewWorker;
+    newWorkerInputEl.required = isNewWorker;
   };
 
   openDialog("Ticketを追加", [
@@ -4294,21 +4137,21 @@ function openNewTicketDialog(preferredTaskId = null) {
       value: defaultTaskId,
       options: availableTasks.map(entry => ({
         value: entry.task.record.id,
-        label: entry.task.record.objective,
+        label: recordTitle(entry.task.record),
       })),
     },
-    { name: "objective", label: "目標（タイトル・必須）", placeholder: "何を達成したいか" },
+    { name: "title", label: "題名（必須）", placeholder: "作業を識別する題名" },
     { name: "summary", label: "カード補足メモ（任意・1行）", required: false, placeholder: "省略可：カード下段に表示する短い補足" },
     { name: "resume", label: "再開条件（任意）", required: false, placeholder: "待機・保留から再開する条件" },
   ], async (values, formEl) => {
-    const ticketObjective = requireText(values.objective, "Ticketの目標（タイトル）");
+    const ticketTitle = requireText(values.title, "Ticketの題名");
     const jobs = [...formEl.querySelectorAll("[data-job-plan]")].map((group, idx) => {
       const iconValue = group.querySelector('[name="job-icon"]').value || "job";
       const instructionsValue = group.querySelector('[name="job-instructions"]').value.trim();
-      const jobObjective = requireText(group.querySelector('[name="job-objective"]').value, `Job ${idx + 1} の目標（タイトル）`);
+      const jobTitle = requireText(group.querySelector('[name="job-title"]').value, `Job ${idx + 1} の題名`);
       const jobCriteria = requireLines(group.querySelector('[name="job-criteria"]').value, `Job ${idx + 1} の完了条件`);
       const jobRecord = {
-        objective: jobObjective,
+        title: jobTitle,
         criteria: jobCriteria,
         display: { icon: iconValue },
       };
@@ -4317,57 +4160,20 @@ function openNewTicketDialog(preferredTaskId = null) {
     });
 
     let workerId = values.worker_choice || "__new__";
-    let sessionId = null;
-    let createdWorker = false;
-    let createdSession = false;
-
-    if (workerId === "__new__") {
-      const newWorkerName = String(values.new_worker_name || "").trim();
-      if (!newWorkerName) {
-        throw new Error("新しい Worker の名前を入力してください。");
-      }
-      const wRes = await api("worker.create", { record: { name: newWorkerName } });
-      workerId = wRes.record.id;
-      createdWorker = true;
-      const sRes = await api("session.create", { record: { worker_id: workerId } });
-      sessionId = sRes.record.id;
-      createdSession = true;
-    } else {
-      const choice = values.session_choice || "__auto__";
-      const active = activeSessionsFor(workerId);
-      if (choice === "__auto_new__" || (choice === "__auto__" && !active.length)) {
-        const sRes = await api("session.create", { record: { worker_id: workerId } });
-        sessionId = sRes.record.id;
-        createdSession = true;
-      } else if (choice === "__auto__") {
-        sessionId = active[0].record.id;
-      } else {
-        const matched = active.find(s => s.record.id === choice);
-        if (matched) {
-          sessionId = matched.record.id;
-        } else {
-          const sRes = await api("session.create", { record: { worker_id: workerId } });
-          sessionId = sRes.record.id;
-          createdSession = true;
-        }
-      }
-    }
-
-    if (createdWorker || createdSession) {
+    const createdWorker = workerId === "__new__";
+    if (createdWorker) {
+      const name = requireText(values.new_worker_name, "新しい Worker の名前");
+      const worker = await api("worker.create", { record: { name } });
+      workerId = worker.record.id;
       await loadPeople();
-      populateWorkerAndSessionOptions(workerId);
-      if (sessionSelectEl && sessionId) {
-        const hasOpt = [...sessionSelectEl.options].some(o => o.value === sessionId);
-        if (hasOpt) sessionSelectEl.value = sessionId;
-      }
+      populateWorkerOptions(workerId);
     }
 
     const depends = parseDependsInput(values.depends_ids);
     const record = {
       task_id: values.task_id,
       worker_id: workerId,
-      session_id: sessionId,
-      objective: ticketObjective,
+      title: ticketTitle,
       jobs,
     };
     if (depends.length) record.depends = depends;
@@ -4379,14 +4185,8 @@ function openNewTicketDialog(preferredTaskId = null) {
     state.taskId = values.task_id;
     state.ticketId = ticket.record.id;
     await refresh(generation, "push");
-    if (createdWorker && createdSession) {
-      showToast("Ticketを追加しました（Worker・Sessionを自動作成）");
-    } else if (createdSession) {
-      showToast("Ticketを追加しました（Sessionを自動作成）");
-    } else {
-      showToast("Ticketを追加しました");
-    }
-  }, "作業計画を確定", container => {
+    showToast(createdWorker ? "Ticketを追加しました（Workerを自動作成）" : "Ticketを追加しました");
+  }, "確定", container => {
     const assigneeBox = node("div", "assignee-box");
     const workerLabel = node("label", "", "担当 Worker");
     workerSelectEl = document.createElement("select");
@@ -4401,26 +4201,16 @@ function openNewTicketDialog(preferredTaskId = null) {
     newWorkerInputEl.placeholder = "例：ローカル作業者";
     newWorkerWrapEl.append(newWorkerInputEl);
 
-    const sessionLabel = node("label", "", "担当 Session（既定で自動作成・自動割当）");
-    sessionSelectEl = document.createElement("select");
-    sessionSelectEl.name = "session_choice";
-    sessionSelectEl.required = true;
-    sessionLabel.append(sessionSelectEl);
-
-    sessionHelperEl = node("p", "helper", "");
-
-    assigneeBox.append(workerLabel, newWorkerWrapEl, sessionLabel, sessionHelperEl);
-    workerSelectEl.addEventListener("change", () => {
-      populateWorkerAndSessionOptions(workerSelectEl.value);
-    });
-    populateWorkerAndSessionOptions(defaultWorkerChoice);
+    assigneeBox.append(workerLabel, newWorkerWrapEl);
+    workerSelectEl.addEventListener("change", () => populateWorkerOptions(workerSelectEl.value));
+    populateWorkerOptions();
 
     const summaryLabel = container.querySelector('[name="summary"]')?.closest("label");
     if (summaryLabel) summaryLabel.after(assigneeBox);
     else container.append(assigneeBox);
 
-    const depSec = node("div", "field-label", "先行Ticket（depends · 任意・tkt ID 指定）");
-    depSec.append(buildDependsEditor([], null));
+    const depSec = node("div", "field-label", "先行チケット");
+    depSec.append(buildDependsEditor());
     container.append(depSec);
 
     const plans = node("div", "modal-row-list");
@@ -4428,23 +4218,60 @@ function openNewTicketDialog(preferredTaskId = null) {
     const add = node("button", "btn secondary sm", "Jobを追加");
     add.type = "button";
     const iconOptions = allJobIconOptions(state.customIcons);
+    function updatePlanControls() {
+      const count = plans.children.length;
+      for (const [index, group] of [...plans.children].entries()) {
+        const title = `Job ${index + 1}`;
+        group.querySelector(".plan-number").textContent = title;
+        const up = group.querySelector(".plan-up");
+        const down = group.querySelector(".plan-down");
+        const remove = group.querySelector(".plan-remove");
+        up.setAttribute("aria-label", `${title} を上へ`);
+        down.setAttribute("aria-label", `${title} を下へ`);
+        remove.setAttribute("aria-label", `${title} を削除`);
+        up.disabled = index === 0;
+        down.disabled = index === count - 1;
+        remove.disabled = count === 1;
+      }
+    }
+
     function addPlan() {
       const group = node("div", "job-plan");
       group.dataset.jobPlan = "";
       const heading = node("div", "plan-heading");
-      heading.append(node("span", "", `Job ${plans.children.length + 1}`));
-      const remove = node("button", "btn danger sm", "削除");
-      remove.type = "button";
-      remove.onclick = () => { if (plans.children.length > 1) group.remove(); };
-      heading.append(remove);
+      const actions = node("div", "manage-row-actions");
+      const up = node("button", "btn secondary sm plan-up", "↑");
+      const down = node("button", "btn secondary sm plan-down", "↓");
+      const remove = node("button", "btn danger sm plan-remove", "削除");
+      up.type = down.type = remove.type = "button";
+      up.title = "上へ移動";
+      down.title = "下へ移動";
+      up.onclick = () => {
+        group.previousElementSibling.before(group);
+        updatePlanControls();
+        (up.disabled ? down : up).focus();
+      };
+      down.onclick = () => {
+        group.nextElementSibling.after(group);
+        updatePlanControls();
+        (down.disabled ? up : down).focus();
+      };
+      remove.onclick = () => {
+        group.remove();
+        updatePlanControls();
+        add.focus();
+      };
+      actions.append(up, down, remove);
+      heading.append(node("span", "plan-number"), actions);
       group.append(
         heading,
-        field({ name: "job-objective", label: "目標（タイトル・必須）", placeholder: "何を達成したいか" }),
+        field({ name: "job-title", label: "題名（必須）", placeholder: "作業を識別する題名" }),
         field({ name: "job-icon", label: "アイコンキー", type: "select", value: "job", options: iconOptions }),
         field({ name: "job-instructions", label: "手順（任意）", type: "textarea", required: false }),
         field({ name: "job-criteria", label: "Jobの完了条件（1行に1つ）", type: "textarea" }),
       );
       plans.append(group);
+      updatePlanControls();
     }
     add.onclick = addPlan;
     container.append(add);
@@ -4501,12 +4328,12 @@ function openEditTicketDialog(ticket) {
   }, "保存", container => {
     const fixedBox = node("div", "fixed-plan-box");
     fixedBox.append(
-      node("strong", "", rec.objective),
+      node("strong", "", recordTitle(rec)),
       node("small", "", "目標・担当・Job構成は作成後に固定されます。"),
     );
     container.prepend(fixedBox);
 
-    const depSec = node("div", "field-label", "先行Ticket（depends · 空欄で依存解除）");
+    const depSec = node("div", "field-label", "先行チケット");
     if (ticket.started) {
       depSec.append(node("p", "helper", "※ 着手済みのTicketはTTJCoreの制約により先行Ticketの変更が拒否される場合があります。"));
     }
@@ -4529,7 +4356,7 @@ function openDeleteTicketDialog(ticket) {
     showToast("Ticketを論理削除しました");
   }, "論理削除する", container => {
     container.prepend(node("div", "danger-callout",
-      `対象Ticket「${ticket.record.objective}」と配下のJobを一覧から除外します。履歴と依存参照は保持されます。`));
+      `対象Ticket「${recordTitle(ticket.record)}」と配下のJobを一覧から除外します。履歴と依存参照は保持されます。`));
   }, { danger: true });
 }
 
@@ -4566,7 +4393,6 @@ async function startRunFlow(liveDetail, ticketId, triggerBtn) {
       revision: job.revision,
       ...(trimmedSafety ? { safety: trimmedSafety } : {}),
     }, ticketId);
-    resetProgressDraft();
     showToast("Runを開始しました");
   };
   const retry = (job.record.runs || []).length > 0;
@@ -4603,7 +4429,6 @@ function openFinishRunDialog(run, ticketId) {
     ],
   }], async values => {
     await perform("run.finish", { id: run.record.id, revision: run.revision, result: values.result }, ticketId);
-    resetProgressDraft();
     showToast("Runを終了しました");
   }, "終了を記録");
 }
@@ -4629,14 +4454,12 @@ function openCancelTicketDialog(ticket) {
 function openCreateKnowledgeDialog(supersedingEntry = null) {
   const title = supersedingEntry ? "新しい知識で置換" : "記録・知識を作成";
   openDialog(title, [
-    { name: "content", label: "内容", type: "textarea", placeholder: "Projectで共有する決定事項・制約・知見" },
-    { name: "basis", label: "根拠", type: "textarea", placeholder: "判断の理由や確認結果" },
+    { name: "content", label: "内容と根拠", type: "textarea", placeholder: "Projectで共有する決定事項・制約・知見とその理由" },
     { name: "reason", label: "変更理由", placeholder: supersedingEntry ? "例：新しい方針へ更新する" : "例：検証方針を記録する" },
   ], async values => {
     const content = requireText(values.content, "内容");
-    const basis = requireText(values.basis, "根拠");
     const reason = requireText(values.reason, "変更理由");
-    const record = { content, basis };
+    const record = { content };
     if (supersedingEntry) record.supersedes = supersedingEntry.record.id;
     const created = await perform("knowledge.create", {
       parent: state.projectId,
@@ -4660,28 +4483,37 @@ function openCreateKnowledgeDialog(supersedingEntry = null) {
   });
 }
 
-function openUpdateKnowledgeStatusDialog(entry, targetStatus) {
-  const toPast = targetStatus === "supersed";
-  openDialog(toPast ? "記録を過去にする" : "記録を再採用する", [
-    { name: "reason", label: "変更理由", placeholder: toPast ? "例：方針変更により過去化する" : "例：現行方針として再採用する" },
+function openCorrectKnowledgeDialog(entry) {
+  openDialog("知識の本文を訂正", [
+    { name: "content", label: "内容と根拠", type: "textarea", value: entry.record.content },
+    { name: "reason", label: "訂正理由" },
   ], async values => {
-    const reason = requireText(values.reason, "変更理由");
     const updated = await perform("knowledge.update", {
       id: entry.record.id,
       revision: entry.revision,
-      patch: { status: targetStatus },
-      reason,
+      patch: { content: requireText(values.content, "内容と根拠") },
+      reason: requireText(values.reason, "訂正理由"),
     });
-    if (updated?.record) {
-      state.knowledgeCache.set(entry.record.id, updated);
-    } else {
-      state.knowledgeCache.delete(entry.record.id);
-    }
-    if (panelState.open && panelState.mode === "knowledge-detail" && panelState.knowledgeId === entry.record.id) {
-      renderPanelModal();
-    }
-    showToast(toPast ? "過去にしました" : "再採用しました");
-  }, toPast ? "過去にする" : "再採用する");
+    state.knowledgeCache.set(entry.record.id, updated);
+    renderPanelModal();
+    showToast("本文を訂正しました");
+  }, "訂正する");
+}
+
+function openRetireKnowledgeDialog(entry) {
+  openDialog("記録を過去にする", [
+    { name: "reason", label: "変更理由", placeholder: "例：方針変更により過去化する" },
+  ], async values => {
+    const updated = await perform("knowledge.update", {
+      id: entry.record.id,
+      revision: entry.revision,
+      patch: { status: "supersed" },
+      reason: requireText(values.reason, "変更理由"),
+    });
+    state.knowledgeCache.set(entry.record.id, updated);
+    renderPanelModal();
+    showToast("過去にしました");
+  }, "過去にする");
 }
 
 function openDeleteKnowledgeDialog(entry) {
@@ -4704,17 +4536,13 @@ function openDeleteKnowledgeDialog(entry) {
   }, { danger: true });
 }
 
-/* --- Worker / Session CRUD --- */
+/* --- Worker CRUD --- */
 function openCreateWorkerDialog() {
   openDialog("Worker（作業主体）を追加", [
     { name: "name", label: "担当者の名前", placeholder: "例：ローカル作業者" },
-    { name: "withSession", label: "同時に作業Sessionも作成する", type: "checkbox", required: false, checked: true },
-  ], async (values, formEl) => {
+  ], async values => {
     const name = requireText(values.name, "担当者の名前");
-    const worker = await api("worker.create", { record: { name } });
-    if (formEl.querySelector('input[name="withSession"]')?.checked) {
-      await api("session.create", { record: { worker_id: worker.record.id } });
-    }
+    await api("worker.create", { record: { name } });
     clearError();
     await loadPeople();
     render();
@@ -4758,64 +4586,7 @@ function openDeleteWorkerDialog(worker) {
     showToast("Workerを削除しました");
   }, "削除する", container => {
     container.prepend(node("div", "danger-callout",
-      `Worker「${worker.record.name}」を削除します。SessionやTicketから参照されている場合は削除できません。`));
-  }, { danger: true });
-}
-
-function openCreateSessionDialog() {
-  openDialog("Session（作業枠）を追加", [
-    {
-      name: "worker_id",
-      label: "所属Worker",
-      type: "select",
-      options: state.workers.map(w => ({ value: w.record.id, label: `${w.record.name} (${w.record.id})` })),
-    },
-  ], async values => {
-    await api("session.create", { record: { worker_id: values.worker_id } });
-    clearError();
-    await loadPeople();
-    render();
-    showToast("Sessionを作成しました");
-  }, "追加");
-}
-
-function openEndSessionDialog(session) {
-  openDialog("Sessionの終了を記録", [
-    { name: "reason", label: "終了理由", placeholder: "例：作業区切りのためSessionを終了する" },
-  ], async values => {
-    const reason = requireText(values.reason, "終了理由");
-    await api("session.update", {
-      id: session.record.id,
-      revision: session.revision,
-      patch: { ended: new Date().toISOString() },
-      reason,
-    });
-    clearError();
-    await loadPeople();
-    render();
-    showToast("Sessionを終了しました");
-  }, "終了を記録", container => {
-    container.prepend(node("p", "helper", `Session ${session.record.id}（${workerName(session.record.worker_id)}）に現在時刻の終了を記録します。終了後は再開できません。`));
-  });
-}
-
-function openDeleteSessionDialog(session) {
-  openDialog("Sessionを削除", [
-    { name: "reason", label: "削除理由", placeholder: "例：未使用のSessionを削除する" },
-  ], async values => {
-    const reason = requireText(values.reason, "削除理由");
-    await api("session.delete", {
-      id: session.record.id,
-      revision: session.revision,
-      reason,
-    });
-    clearError();
-    await loadPeople();
-    render();
-    showToast("Sessionを削除しました");
-  }, "削除する", container => {
-    container.prepend(node("div", "danger-callout",
-      `Session「${session.record.id}」を削除します。Ticketから参照されている場合は削除できません。`));
+      `Worker「${worker.record.name}」を削除します。Ticketから参照されている場合は削除できません。`));
   }, { danger: true });
 }
 
@@ -4923,7 +4694,6 @@ $("detail-back").onclick = () => {
     return;
   }
   setDetailError(null);
-  if (modalState.ticketId !== prev.ticketId) resetProgressDraft();
   modalState.kind = prev.kind;
   modalState.id = prev.id;
   modalState.taskId = prev.taskId;
@@ -4932,7 +4702,7 @@ $("detail-back").onclick = () => {
   state.ticketId = prev.ticketId;
   syncUrl("push");
   renderDetailModal();
-  if (prev.kind === "ticket" && prev.ticketId) fetchTicketDetail(prev.ticketId).catch(showError);
+  if (prev.ticketId) fetchTicketDetail(prev.ticketId).catch(showError);
 };
 
 $("detail-modal").addEventListener("close", () => {
@@ -4944,7 +4714,6 @@ $("detail-modal").addEventListener("close", () => {
   modalState.ticketId = null;
   modalState.backStack = [];
   setDetailError(null);
-  resetProgressDraft();
   restoreToastHost();
   if (wasOpen) syncUrl("push");
 });
@@ -5017,7 +4786,7 @@ async function bootstrapApp() {
     }
     state.config = {
       actor: "ttjweb",
-      protocol: "TTJ/1.1.0",
+      protocol: CURRENT_PROTOCOL,
       watch_prefix: meta?.profiles ? null : "ttjcore",
       allowHosts: [],
       readOnly: false,

@@ -41,8 +41,8 @@ import {
   edgePathD,
 } from "../static/view-model.mjs";
 
-const row = (id, objective, extra = {}, display = undefined) => ({
-  record: { id, objective, status: "todo", ...extra },
+const row = (id, title, extra = {}, display = undefined) => ({
+  record: { id, title, status: "todo", ...extra },
   ...(display ? { display } : {}),
 });
 
@@ -490,7 +490,7 @@ test("kanban groups tickets by TTJ status, keeps empty columns visible, and reso
     },
   );
   const doingCard = columns.find(col => col.key === "doing").cards[0];
-  assert.equal(doingCard.taskObjective, "設計と基盤構築");
+  assert.equal(doingCard.taskTitle, "設計と基盤構築");
   assert.equal(doingCard.progress.percent, 65);
   assert.equal(doingCard.hasDependencies, true);
   assert.deepEqual(doingCard.dependsTitles, ["スキーマ設計"]);
@@ -546,7 +546,7 @@ test("filterWork combines workOnly, statuses, workerId, and query consistently a
     ["tkt-a2", "tkt-a4", "tkt-b1", "tkt-b3", "tsk-a", "tsk-b"],
   );
 
-  // Keyword query matches ticket objective, ID, and job objective
+  // Keyword query matches Ticket and Job titles and IDs
   assert.deepEqual([...filterWork(richSnapshot, { query: "セキュリティ" })].sort(), ["tkt-b2", "tsk-b"]);
   assert.deepEqual([...filterWork(richSnapshot, { query: "tkt-a3" })].sort(), ["tkt-a3", "tsk-a"]);
   assert.deepEqual([...filterWork(richSnapshot, { query: "計測" })].sort(), ["tkt-b1", "tsk-b"]);
