@@ -1949,12 +1949,11 @@ function renderKanban() {
               onClick: clickedJob => openJobDetail(card.taskId, card.ticketId, clickedJob.record.id),
             }));
           }
-          const person = ticketAssignee(card.row.record);
-          const assignee = node("span", "kanban-meta-line kanban-assignee", person);
-          assignee.title = person;
-          bottom.append(icons, assignee, node("span", "kanban-job-count", `${card.jobsCompleted}/${card.jobsTotal}`));
+          bottom.append(icons, node("span", "kanban-job-count", `${card.jobsCompleted}/${card.jobsTotal}`));
 
-          el.append(top, title, midSlot, bottom);
+          el.append(top, title);
+          if (midSlot.childElementCount) el.append(midSlot);
+          el.append(bottom);
           el.addEventListener("click", () => openTicketDetail(card.taskId, card.ticketId));
           el.addEventListener("keydown", event => {
             if (event.target !== el) return;
