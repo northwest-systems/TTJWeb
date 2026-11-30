@@ -2318,7 +2318,7 @@ function renderTaskModal(taskId) {
 
   delBtn.hidden = false;
   delBtn.disabled = !deletable;
-  delBtn.title = readOnly ? READ_ONLY_TIP : deletable ? "Taskを論理削除" : "Taskと配下を完了または中止にしてから削除できます";
+  delBtn.title = readOnly ? READ_ONLY_TIP : deletable ? "削除" : "Taskと配下を完了または中止にしてから削除できます";
   delBtn.onclick = () => openDeleteTaskDialog(task);
 
   const sections = [];
@@ -2402,7 +2402,7 @@ function renderTaskModal(taskId) {
   if (readOnly) completeBtn.title = READ_ONLY_TIP;
   completeBtn.onclick = () => setTaskStatus(task, completeBtn, "completed", "Taskを完了しました");
 
-  const cancelBtn = node("button", "btn danger sm", "Taskを中止");
+  const cancelBtn = node("button", "btn danger sm", "中止");
   cancelBtn.type = "button";
   cancelBtn.disabled = isEnd || readOnly;
   if (readOnly) cancelBtn.title = READ_ONLY_TIP;
@@ -2413,13 +2413,13 @@ function renderTaskModal(taskId) {
 
   // Delete & Purge footer
   const deleteBar = node("div", "modal-footer-bar");
-  const delAction = node("button", "btn danger sm", "論理削除");
+  const delAction = node("button", "btn danger sm", "削除");
   delAction.type = "button";
   delAction.disabled = !deletable;
   delAction.title = deletable ? "履歴と依存参照を残して一覧から除外します" : "Taskと配下をすべて完了・中止にしてから削除できます";
   delAction.onclick = () => openDeleteTaskDialog(task);
 
-  const purgeAction = node("button", "btn danger sm", "物理削除（完全削除）");
+  const purgeAction = node("button", "btn danger sm", "完全削除");
   purgeAction.type = "button";
   purgeAction.disabled = !purgeable;
   purgeAction.title = purgeable
@@ -2473,7 +2473,7 @@ function renderTicketModal(ticketId) {
 
   delBtn.hidden = false;
   delBtn.disabled = !isEnd || readOnly;
-  delBtn.title = readOnly ? READ_ONLY_TIP : isEnd ? "Ticketを論理削除" : "完了または中止にしてから削除できます";
+  delBtn.title = readOnly ? READ_ONLY_TIP : isEnd ? "削除" : "完了または中止にしてから削除できます";
   delBtn.onclick = () => openDeleteTicketDialog(ticket);
 
   const sections = [];
@@ -2643,14 +2643,14 @@ function renderTicketModal(ticketId) {
 
   const rightFooter = node("div", "modal-actions");
   if (!isEnd) {
-    const cancelBtn = node("button", "btn danger sm", "Ticketを中止");
+    const cancelBtn = node("button", "btn danger sm", "中止");
     cancelBtn.type = "button";
     cancelBtn.disabled = readOnly;
     if (readOnly) cancelBtn.title = READ_ONLY_TIP;
     cancelBtn.onclick = () => openCancelTicketDialog(ticket);
     rightFooter.append(cancelBtn);
   }
-  const deleteTicketBtn = node("button", "btn danger sm", "論理削除");
+  const deleteTicketBtn = node("button", "btn danger sm", "削除");
   deleteTicketBtn.type = "button";
   deleteTicketBtn.disabled = !isEnd || readOnly;
   deleteTicketBtn.title = readOnly ? READ_ONLY_TIP : isEnd ? "履歴と依存参照を保持して一覧から除外します" : "完了または中止にしてから削除できます";
@@ -3070,7 +3070,7 @@ function renderSettingsPanel() {
     : !project
       ? "Projectが選択されていません"
       : projectDeletable
-        ? "このProjectを論理削除します"
+        ? "このProjectを削除します"
         : "配下のTask・Ticketをすべて完了または中止にしてから削除できます";
   deleteProjBtn.onclick = () => openDeleteProjectDialog(project);
 
@@ -3570,7 +3570,7 @@ function openDeleteProjectDialog(project) {
     closeDetailModal({ sync: false });
     closePanelModal({ sync: false });
     await loadProjects(null, null, "replace");
-    showToast("Projectを論理削除しました");
+    showToast("Projectを削除しました");
   }, "削除する", container => {
     const box = node("div", "danger-callout",
       `対象Project「${project.record.name}」と配下の記録を一覧から除外します。履歴と依存参照は保持されます。すべてのTask・Ticketが完了または中止の場合のみ削除できます。`);
@@ -3866,7 +3866,7 @@ function openEditTaskDialog(task) {
 }
 
 function openCancelTaskDialog(task) {
-  openDialog("Taskを中止", [
+  openDialog("中止", [
     { name: "reason", required: true, label: "中止理由", type: "textarea" },
   ], async values => {
     await perform("status.set", {
@@ -3875,28 +3875,28 @@ function openCancelTaskDialog(task) {
       status: "canceled",
       reason: requireText(values.reason, "中止理由"),
     });
-    showToast("Taskを中止しました");
-  }, "中止する", container => {
+    showToast("中止しました");
+  }, "中止", container => {
     container.prepend(node("p", "helper", "配下の未終了の作業も中止されます。"));
   }, { danger: true });
 }
 
 function openDeleteTaskDialog(task) {
-  openDialog("Taskを論理削除", [], async () => {
+  openDialog("削除", [], async () => {
     await perform("task.delete", {
       id: task.record.id,
       revision: task.revision,
     });
     closeDetailModal({ historyMode: "replace" });
-    showToast("Taskを論理削除しました");
-  }, "論理削除する", container => {
+    showToast("削除しました");
+  }, "削除", container => {
     container.prepend(node("div", "danger-callout",
       `対象Task「${recordTitle(task.record)}」と配下のTicket・Jobを一覧から除外します。履歴と依存参照は保持されます。`));
   }, { danger: true });
 }
 
 function openPurgeTaskDialog(task) {
-  openDialog("Taskを物理削除（完全削除）", [], async () => {
+  openDialog("Taskを完全削除", [], async () => {
     const res = await perform("task.purge", {
       id: task.record.id,
       revision: task.revision,
@@ -4343,14 +4343,14 @@ function openEditTicketDialog(ticket) {
 }
 
 function openDeleteTicketDialog(ticket) {
-  openDialog("Ticketを論理削除", [], async () => {
+  openDialog("削除", [], async () => {
     await perform("ticket.delete", {
       id: ticket.record.id,
       revision: ticket.revision,
     });
     closeDetailModal({ historyMode: "replace" });
-    showToast("Ticketを論理削除しました");
-  }, "論理削除する", container => {
+    showToast("削除しました");
+  }, "削除", container => {
     container.prepend(node("div", "danger-callout",
       `対象Ticket「${recordTitle(ticket.record)}」と配下のJobを一覧から除外します。履歴と依存参照は保持されます。`));
   }, { danger: true });
@@ -4466,7 +4466,7 @@ function openFinishRunDialog(run, ticketId) {
 }
 
 function openCancelTicketDialog(ticket) {
-  openDialog("Ticketを中止", [
+  openDialog("中止", [
     { name: "cancel_reason", required: true, label: "中止理由", type: "textarea" },
   ], async values => {
     const reason = requireText(values.cancel_reason, "中止理由");
@@ -4477,7 +4477,7 @@ function openCancelTicketDialog(ticket) {
       cancel_reason: reason,
       reason,
     });
-    showToast("Ticketを中止しました");
+    showToast("中止しました");
   }, "中止", null, { danger: true });
 }
 
