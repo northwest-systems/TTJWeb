@@ -1359,7 +1359,6 @@ select:focus-visible {
   height: 28px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 6px;
   flex: none;
   min-width: 0;
@@ -1368,7 +1367,7 @@ select:focus-visible {
 
 .kanban-card-bottom .job-icon-row {
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   overflow-x: auto;
   scrollbar-width: none;
   flex-wrap: nowrap;
@@ -1378,10 +1377,16 @@ select:focus-visible {
   display: none;
 }
 
+.kanban-assignee {
+  max-width: 45%;
+  flex: none;
+}
+
 .kanban-job-count {
   font-size: 10px;
   color: var(--muted);
   white-space: nowrap;
+  margin-inline-start: auto;
   flex: none;
 }
 

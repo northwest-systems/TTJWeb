@@ -508,7 +508,7 @@ const jobChange = (id, target, before, after, extra = {}) => ({
   from: { record: { status: before } }, to: { record: { status: after } }, ...extra,
 });
 
-test("timeline replaces a Ticket row as its current Job moves through the plan", () => {
+test("timeline appends state changes as a Ticket moves through its Jobs", () => {
   const current = {
     ...snapshot,
     tasks: [{
@@ -531,11 +531,18 @@ test("timeline replaces a Ticket row as its current Job moves through the plan",
 
   first.record.status = "completed";
   current.timeline.push(jobChange(4, "job-1", "doing", "completed"));
-  assert.deepEqual(visible(), [[4, "Ticket 1", "確認", "completed"]]);
+  assert.deepEqual(visible(), [
+    [4, "Ticket 1", "確認", "completed"],
+    [2, "Ticket 1", "確認", "doing"],
+  ]);
 
   second.record.status = "doing";
   current.timeline.push(jobChange(5, "job-2", "todo", "doing"));
-  assert.deepEqual(visible(), [[5, "Ticket 1", "検証", "doing"]]);
+  assert.deepEqual(visible(), [
+    [5, "Ticket 1", "検証", "doing"],
+    [4, "Ticket 1", "確認", "completed"],
+    [2, "Ticket 1", "確認", "doing"],
+  ]);
 });
 
 test("timeline uses the current Job before a cascade and excludes later work that was not current", () => {

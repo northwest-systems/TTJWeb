@@ -5,6 +5,7 @@ import path from "node:path";
 const READ = new Set([
   "project.list",
   "project.snapshot",
+  "ticket.list",
   "ticket.snapshot",
   "worker.list",
   "knowledge.get",

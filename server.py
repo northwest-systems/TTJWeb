@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 READ = {
     "project.list",
     "project.snapshot",
+    "ticket.list",
     "ticket.snapshot",
     "worker.list",
     "knowledge.get",

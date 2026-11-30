@@ -549,13 +549,12 @@ export function hasActiveFilters(filters = {}) {
   return activeFilterCount(filters) > 0;
 }
 
-function matchesSearch(record, display, q) {
+function matchesSearch(record, q) {
   if (!q) return true;
   const haystacks = [
     record?.id,
     recordTitle(record),
     record?.name,
-    display?.summary,
   ];
   return haystacks.some(val => typeof val === "string" && val.toLowerCase().includes(q));
 }
@@ -592,8 +591,8 @@ export function filterWork(snapshot, filters = {}, customIcons = filters?.custom
         if (!iconMatch) continue;
       }
       if (q) {
-        const ticketMatch = matchesSearch(ticket.record, ticket.display, q);
-        const jobMatch = (item.jobs ?? []).some(job => matchesSearch(job.record, job.display, q));
+        const ticketMatch = matchesSearch(ticket.record, q);
+        const jobMatch = (item.jobs ?? []).some(job => matchesSearch(job.record, q));
         if (!ticketMatch && !jobMatch) continue;
       }
       visible.add(ticketId);
@@ -603,7 +602,7 @@ export function filterWork(snapshot, filters = {}, customIcons = filters?.custom
 
     if (!hasMatchedTicket && !f.workerId && !iconKeySet.size && base.has(taskId)) {
       const statusOk = !statusSet.size || statusSet.has(entry.task.record.status);
-      const queryOk = !q || matchesSearch(entry.task.record, entry.task.display, q);
+      const queryOk = !q || matchesSearch(entry.task.record, q);
       if (statusOk && queryOk) {
         visible.add(taskId);
       }
@@ -876,18 +875,15 @@ export function timelineRows(snapshot, { timeZone = "JST" } = {}) {
   }
 
   const previousStatuses = new Map();
-  const shownJobs = new Set();
   for (const changes of operations.values()) {
     // Roll back all the changes in one operation before identifying its current Jobs.
     for (const change of changes) previousStatuses.set(change.job.record.id, change.before);
     for (const { ticket, job, event, status } of changes) {
-      if (shownJobs.has(ticket.ticketId)) continue;
       const current = ticket.jobs.find(({ record }) => {
         const previous = previousStatuses.get(record.id) || record.status;
         return previous !== "completed" && previous !== "canceled";
       });
       if (current?.record.id !== job.record.id) continue;
-      shownJobs.add(ticket.ticketId);
       rows.set(event, {
         targetId: ticket.ticketId,
         ticketId: ticket.ticketId,
@@ -1004,7 +1000,6 @@ export function kanbanColumns(snapshot, activeDetail = null, options = {}) {
         row: item.ticket,
         status: record.status,
         title: recordTitle(record),
-        summary: item.ticket.display?.summary || "",
         workerId: record.worker_id,
           jobs,
         jobsCompleted,

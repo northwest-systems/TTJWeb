@@ -958,15 +958,6 @@ function parseDeadlineInput(raw) {
   return trimmed;
 }
 
-function formatRefsForTextarea(refs = []) {
-  return (refs || []).map(ref => {
-    const parts = [ref.ticket_id];
-    if (ref.kind || ref.note) parts.push(ref.kind || "");
-    if (ref.note) parts.push(ref.note);
-    return parts.join(" | ");
-  }).join("\n");
-}
-
 function requireText(value, label) {
   const trimmed = String(value ?? "").trim();
   if (!trimmed) {
@@ -981,19 +972,6 @@ function requireLines(value, label) {
     throw new Error(`${label}を1件以上入力してください。`);
   }
   return items;
-}
-
-function parseRefsTextarea(raw) {
-  return lines(raw).map(line => {
-    const parts = line.split("|").map(part => part.trim());
-    if (!parts[0]) {
-      throw new Error("関連参照（refs）の各行の先頭には tkt-... ID を入力してください。");
-    }
-    const ref = { ticket_id: parts[0] };
-    if (parts[1]) ref.kind = parts[1];
-    if (parts[2]) ref.note = parts[2];
-    return ref;
-  });
 }
 
 async function loadPeople() {
@@ -1609,18 +1587,12 @@ function renderTree() {
     const title = node("h3", "card-title", recordTitle(record));
     title.title = recordTitle(record);
 
-    let summaryText = item.row.display?.summary || "";
-    if (!summaryText) {
-      if (isTask) {
-        const criteriaCount = (record.criteria || []).length;
-        summaryText = `達成条件 ${criteriaCount}件 · Ticket ${item.ticketCount}件`;
-      } else {
-        const person = ticketAssignee(record);
-        const done = item.jobs.filter(job => job.record.status === "completed").length;
-        const depNote = item.dependsTitles?.length ? ` · 先行 ${item.dependsTitles.length}件` : "";
-        summaryText = `${person} · ${done}/${item.jobs.length} Job${depNote}`;
-      }
-    }
+    const person = ticketAssignee(record);
+    const done = item.jobs.filter(job => job.record.status === "completed").length;
+    const depNote = item.dependsTitles?.length ? ` · 先行 ${item.dependsTitles.length}件` : "";
+    const summaryText = isTask
+      ? `達成条件 ${(record.criteria || []).length}件 · Ticket ${item.ticketCount}件`
+      : `${person} · ${done}/${item.jobs.length} Job${depNote}`;
     const summaryEl = node("p", "card-summary", summaryText);
     summaryEl.title = summaryText;
 
@@ -1965,14 +1937,8 @@ function renderKanban() {
             fill.style.width = `${hasPercent ? Math.max(0, Math.min(100, Number(card.progress.percent))) : 35}%`;
             bar.append(fill);
             midSlot.append(bar);
-          } else {
-            const ticket = isLegacy() ? findTicketItem(card.ticketId)?.ticketEntry?.ticket : null;
-            const person = ticket ? ticketAssignee(ticket.record) : workerName(card.workerId);
-            const depNote = card.hasDependencies ? ` · 先行 ${card.dependsIds.length}件` : "";
-            const metaText = card.summary || `${person}${depNote}`;
-            const metaLine = node("div", "kanban-meta-line", metaText);
-            metaLine.title = metaText;
-            midSlot.append(metaLine);
+          } else if (card.hasDependencies) {
+            midSlot.append(node("div", "kanban-meta-line", `先行 ${card.dependsIds.length}件`));
           }
 
           const bottom = node("div", "kanban-card-bottom");
@@ -1983,7 +1949,10 @@ function renderKanban() {
               onClick: clickedJob => openJobDetail(card.taskId, card.ticketId, clickedJob.record.id),
             }));
           }
-          bottom.append(icons, node("span", "kanban-job-count", `${card.jobsCompleted}/${card.jobsTotal}`));
+          const person = ticketAssignee(card.row.record);
+          const assignee = node("span", "kanban-meta-line kanban-assignee", person);
+          assignee.title = person;
+          bottom.append(icons, assignee, node("span", "kanban-job-count", `${card.jobsCompleted}/${card.jobsTotal}`));
 
           el.append(top, title, midSlot, bottom);
           el.addEventListener("click", () => openTicketDetail(card.taskId, card.ticketId));
@@ -2274,11 +2243,19 @@ function detailSection(label, ...children) {
   return sec;
 }
 
-function workContextSection(context) {
-  if (!Array.isArray(context) || !context.length) return null;
+function workContextSection(context, actions = []) {
+  if (!Array.isArray(context)) context = [];
+  if (!context.length && !actions.length) return null;
   const list = node("ul", "detail-criteria");
   for (const text of context) list.append(node("li", "detail-text", text));
-  return detailSection("作業文脈", list);
+  const section = detailSection("作業文脈");
+  if (actions.length) {
+    const bar = node("div", "modal-actions");
+    bar.append(...actions);
+    section.append(bar);
+  }
+  if (context.length) section.append(list);
+  return section;
 }
 
 function renderTaskModal(taskId) {
@@ -2322,10 +2299,6 @@ function renderTaskModal(taskId) {
   delBtn.onclick = () => openDeleteTaskDialog(task);
 
   const sections = [];
-  if (task.display?.summary) {
-    sections.push(detailSection("補足メモ", node("p", "detail-text", task.display.summary)));
-  }
-
   if ((record.criteria || []).length) {
     const ul = node("ul", "detail-criteria");
     for (const c of record.criteria) ul.append(node("li", "", c));
@@ -2478,10 +2451,6 @@ function renderTicketModal(ticketId) {
 
   const sections = [];
 
-  if (ticket.display?.summary) {
-    sections.push(detailSection("補足メモ", node("p", "detail-text", ticket.display.summary)));
-  }
-
   // Job list
   const jobList = node("div", "modal-row-list");
   for (const job of snapshotJobs) {
@@ -2581,7 +2550,21 @@ function renderTicketModal(ticketId) {
     sections.push(detailSection("現在Jobの実行", runCard));
   }
 
-  const context = workContextSection(liveDetail?.context);
+  const contextActions = [];
+  if (!readOnly && !isEnd) {
+    const knowledge = node("button", "btn secondary sm", "Knowledgeを選択");
+    knowledge.type = "button";
+    knowledge.onclick = () => openTicketKnowledgeDialog(ticket);
+    contextActions.push(knowledge);
+    const task = found?.taskEntry.task;
+    if (task && !terminal(task)) {
+      const handoffs = node("button", "btn secondary sm", "申し送りを編集");
+      handoffs.type = "button";
+      handoffs.onclick = () => openTicketHandoffDialog(ticket, task);
+      contextActions.push(handoffs);
+    }
+  }
+  const context = workContextSection(liveDetail?.context, contextActions);
   if (context) sections.push(context);
 
   // Metadata sections
@@ -2589,11 +2572,14 @@ function renderTicketModal(ticketId) {
     sections.push(detailSection("再開条件", node("p", "detail-text", record.resume)));
   }
   if ((record.refs || []).length) {
-    const refText = record.refs.map(r => [r.ticket_id, r.kind, r.note].filter(Boolean).join(" · ")).join("\n");
-    sections.push(detailSection("関連参照（refs）", node("p", "detail-text", refText)));
+    const refText = record.refs.map(ref => {
+      const target = findTicketItem(ref.ticket_id)?.ticketEntry.ticket.record;
+      return [target ? recordTitle(target) : ref.ticket_id, ref.kind, ref.note].filter(Boolean).join(" · ");
+    }).join("\n");
+    sections.push(detailSection("関連参照", node("p", "detail-text", refText)));
   }
   if ((record.artifacts || []).length) {
-    sections.push(detailSection("成果物（artifacts）", node("p", "detail-text", record.artifacts.join("\n"))));
+    sections.push(detailSection("成果物", node("p", "detail-text", record.artifacts.join("\n"))));
   }
   if (isLegacy() && record.handoffs?.length) {
     const handoffs = node("ul", "detail-criteria");
@@ -2703,9 +2689,6 @@ function renderJobModal(jobId) {
     }
   }
 
-  if (job.display?.summary) {
-    sections.push(detailSection("補足メモ", node("p", "detail-text", job.display.summary)));
-  }
   const context = workContextSection(liveDetail?.context);
   if (context) sections.push(context);
 
@@ -3444,7 +3427,7 @@ function field(definition) {
     input = document.createElement(definition.type === "textarea" ? "textarea" : "input");
     if (input.tagName === "INPUT") input.type = definition.type || "text";
   }
-  input.name = definition.name;
+  if (definition.name) input.name = definition.name;
   input.required = definition.required === true;
   if (definition.type === "checkbox") {
     if (definition.checked) input.checked = true;
@@ -3819,7 +3802,6 @@ function openDeleteCustomIconDialog(key) {
 function openNewTaskDialog() {
   openDialog("Taskを追加", [
     { name: "title", required: true, label: "題名", placeholder: "作業を識別する題名" },
-    { name: "summary", label: "カード補足メモ（任意・1行）", required: false, placeholder: "省略可：カード下段に表示する短い補足" },
     { name: "criteria", required: true, label: "完了条件（1行に1つ）", type: "textarea" },
     { name: "deadline", label: "期限（任意・例: 2026-12-31 18:00 または RFC3339）", required: false, placeholder: "2026-12-31 18:00" },
   ], async values => {
@@ -3829,7 +3811,6 @@ function openNewTaskDialog() {
     const deadline = parseDeadlineInput(values.deadline);
     if (deadline) record.deadline = deadline;
     const params = { parent: state.projectId, record };
-    if (values.summary?.trim()) params.display = { summary: values.summary.trim() };
     const task = await api("task.create", params);
     clearError();
     state.taskId = task.record.id;
@@ -3843,7 +3824,6 @@ function openEditTaskDialog(task) {
   const rec = task.record;
   openDialog("Taskを編集", [
     { name: "title", required: true, label: "題名", value: recordTitle(rec), placeholder: "作業を識別する題名" },
-    { name: "summary", label: "カード補足メモ（任意・1行）", required: false, value: task.display?.summary || "", placeholder: "省略可：カード下段に表示する短い補足" },
     { name: "criteria", required: true, label: "完了条件（1行に1つ）", type: "textarea", value: (rec.criteria || []).join("\n") },
     { name: "deadline", label: "期限（空欄で解除・例: 2026-12-31 18:00）", required: false, value: rec.deadline || "" },
   ], async values => {
@@ -3858,7 +3838,6 @@ function openEditTaskDialog(task) {
       id: rec.id,
       revision: task.revision,
       patch,
-      display: { summary: values.summary.trim() },
     };
     const updated = await perform("task.update", params);
     showToast(updated?.revision === task.revision ? "同じ内容のため変更はありませんでした" : "Taskを更新しました");
@@ -3920,39 +3899,51 @@ function openPurgeTaskDialog(task) {
 
 /* --- Ticket CRUD --- */
 function buildDependsEditor(initialIds = [], excludeTicketId = null) {
+  const records = allProjectTickets().map(({ ticketEntry }) => ticketEntry.ticket.record);
+  return buildMultiPicker({
+    name: "depends_ids", label: "先行チケット", initialIds, excludeTicketId,
+    options: ticketPickerOptions(records),
+    placeholder: "題名・チケット ID で検索",
+    allowTicketId: true,
+  });
+}
+
+function ticketPickerOptions(records) {
+  return records.map(record => ({ id: record.id, title: recordTitle(record), status: record.status }));
+}
+
+function buildMultiPicker({ name, label, initialIds = [], options, placeholder, excludeTicketId, allowTicketId = false }) {
   const editor = node("div", "dep-editor");
-  const selected = new Set(parseDependsInput(initialIds));
-  const candidates = new Map(allProjectTickets()
-    .map(({ ticketEntry }) => ticketEntry.ticket.record)
-    .filter(record => record.id !== excludeTicketId)
-    .map(record => [record.id, record]));
+  const selected = new Set(initialIds);
+  const candidates = new Map(options.filter(option => option.id !== excludeTicketId)
+    .map(option => [option.id, option]));
   const idsInput = document.createElement("input");
   idsInput.type = "hidden";
-  idsInput.name = "depends_ids";
+  idsInput.name = name;
   const anchor = node("div", "dep-picker-anchor");
-  const toggle = node("button", "btn secondary dep-picker-toggle", "先行チケットを選択");
+  const toggle = node("button", "btn secondary dep-picker-toggle", `${label}を選択`);
   toggle.type = "button";
   toggle.setAttribute("aria-expanded", "false");
-  toggle.setAttribute("aria-controls", "depends-picker");
+  toggle.setAttribute("aria-controls", `${name}-picker`);
   const picker = node("div", "dep-picker");
-  picker.id = "depends-picker";
+  picker.id = `${name}-picker`;
   picker.hidden = true;
   const search = document.createElement("input");
   search.type = "search";
-  search.setAttribute("aria-label", "先行チケットを検索");
-  search.placeholder = "題名・チケット ID で検索";
+  search.setAttribute("aria-label", `${label}を検索`);
+  search.placeholder = placeholder;
   const list = node("div", "dep-checklist");
   list.setAttribute("role", "group");
-  list.setAttribute("aria-label", "先行チケットの候補");
+  list.setAttribute("aria-label", `${label}の候補`);
   const selection = node("ul", "dep-selected");
-  selection.setAttribute("aria-label", "選択中の先行チケット");
+  selection.setAttribute("aria-label", `選択中の${label}`);
 
   function renderSelection() {
-    idsInput.value = [...selected].join(", ");
+    idsInput.value = JSON.stringify([...selected]);
     selection.hidden = selected.size === 0;
     selection.replaceChildren(...[...selected].map((id, index) => {
       const record = candidates.get(id);
-      const title = record ? recordTitle(record) : id;
+      const title = record?.title || id;
       const row = node("li", "dep-selected-row");
       const titleEl = node("span", "dep-check-title", title);
       titleEl.title = record ? `${title} · ${id}` : id;
@@ -3982,14 +3973,13 @@ function buildDependsEditor(initialIds = [], excludeTicketId = null) {
   function renderCandidates() {
     const query = search.value.trim();
     const folded = query.toLowerCase();
-    const matches = [...candidates.values()].filter(record =>
-      record.id.toLowerCase().includes(folded) || recordTitle(record).toLowerCase().includes(folded),
+    const matches = [...candidates.values()].filter(option =>
+      option.id.toLowerCase().includes(folded) || (option.searchText || option.title).toLowerCase().includes(folded),
     );
-    const options = matches.map(record => ({ id: record.id, title: recordTitle(record), status: record.status }));
-    if (!candidates.has(query) && query !== excludeTicketId && /^tkt-(?:[a-zA-Z0-9]{6}|[a-zA-Z0-9]{8})-[1-9][0-9]*$/.test(query)) {
-      options.push({ id: query, title: query });
+    if (allowTicketId && !candidates.has(query) && query !== excludeTicketId && /^tkt-(?:[a-zA-Z0-9]{6}|[a-zA-Z0-9]{8})-[1-9][0-9]*$/.test(query)) {
+      matches.push({ id: query, title: query });
     }
-    list.replaceChildren(...options.map(({ id, title, status }) => {
+    list.replaceChildren(...matches.map(({ id, title, status }) => {
       const item = node("label", "dep-check-item");
       const input = document.createElement("input");
       input.type = "checkbox";
@@ -3998,12 +3988,12 @@ function buildDependsEditor(initialIds = [], excludeTicketId = null) {
       input.onchange = () => setSelected(id, input.checked);
       const text = node("span", "dep-check-text");
       text.append(node("span", "dep-check-title", title));
-      if (status) text.append(node("small", "dep-check-id", id));
+      if (title !== id) text.append(node("small", "dep-check-id", id));
       item.append(input, text);
       if (status) item.append(statusBadge(status));
       return item;
     }));
-    if (!options.length) list.append(node("p", "helper", "該当するチケットはありません。"));
+    if (!matches.length) list.append(node("p", "helper", "候補がありません。"));
   }
 
   const dialog = $("dialog");
@@ -4148,7 +4138,6 @@ function openNewTicketDialog(preferredTaskId = null) {
       })),
     },
     { name: "title", required: true, label: "題名", placeholder: "作業を識別する題名" },
-    { name: "summary", label: "カード補足メモ（任意・1行）", required: false, placeholder: "省略可：カード下段に表示する短い補足" },
     { name: "resume", label: "再開条件（任意）", required: false, placeholder: "待機・保留から再開する条件" },
   ], async (values, formEl) => {
     const ticketTitle = requireText(values.title, "Ticketの題名");
@@ -4167,7 +4156,7 @@ function openNewTicketDialog(preferredTaskId = null) {
       populateWorkerOptions(workerId);
     }
 
-    const depends = parseDependsInput(values.depends_ids);
+    const depends = JSON.parse(values.depends_ids);
     const record = {
       task_id: values.task_id,
       worker_id: workerId,
@@ -4177,7 +4166,6 @@ function openNewTicketDialog(preferredTaskId = null) {
     if (depends.length) record.depends = depends;
     if (values.resume?.trim()) record.resume = values.resume.trim();
     const params = { record };
-    if (values.summary?.trim()) params.display = { summary: values.summary.trim() };
     const ticket = await api("ticket.create", params);
     clearError();
     state.taskId = values.task_id;
@@ -4203,9 +4191,7 @@ function openNewTicketDialog(preferredTaskId = null) {
     workerSelectEl.addEventListener("change", () => populateWorkerOptions(workerSelectEl.value));
     populateWorkerOptions();
 
-    const summaryLabel = container.querySelector('[name="summary"]')?.closest("label");
-    if (summaryLabel) summaryLabel.after(assigneeBox);
-    else container.append(assigneeBox);
+    container.querySelector('[name="title"]').closest("label").after(assigneeBox);
 
     const depSec = node("div", "field-label", "先行チケット");
     depSec.append(buildDependsEditor());
@@ -4271,38 +4257,45 @@ function openNewTicketDialog(preferredTaskId = null) {
   });
 }
 
-function openEditTicketDialog(ticket) {
+async function openEditTicketDialog(ticket) {
   const rec = ticket.record;
+  const epoch = generation;
+  let referenceOptions;
+  try {
+    const { items } = await api("ticket.list");
+    referenceOptions = ticketPickerOptions(items.map(entry => entry.record));
+  } catch (error) {
+    if (error.name !== "AbortError") showError(error);
+    return;
+  }
+  if (epoch !== generation || modalState.kind !== "ticket" || modalState.id !== rec.id) return;
+  const initialRefs = rec.refs || [];
   const initialDepends = parseDependsInput(rec.depends || []);
   const dependsChanged = ids => ids.length !== initialDepends.length
     || ids.some((id, index) => id !== initialDepends[index]);
   openDialog("Ticketを編集", [
-    { name: "summary", label: "カード補足メモ（任意・1行）", required: false, value: ticket.display?.summary || "", placeholder: "省略可：カード下段に表示する短い補足" },
     { name: "resume", label: "再開条件（空欄で解除）", required: false, value: rec.resume || "" },
     {
-      name: "refs",
-      label: "関連参照 refs（1行に1件: tkt-ID | 種別 | メモ）",
-      type: "textarea",
-      required: false,
-      value: formatRefsForTextarea(rec.refs),
-      placeholder: "tkt-xxxxxxxx-1 | related | 参照メモ",
-    },
-    {
       name: "artifacts",
-      label: "成果物 artifacts（1行に1件・任意）",
+      label: "成果物",
       type: "textarea",
       required: false,
       value: (rec.artifacts || []).join("\n"),
     },
     { name: "reason", label: "先行Ticketの変更理由" },
   ], async values => {
-    const nextDepends = parseDependsInput(values.depends_ids);
+    const nextDepends = JSON.parse(values.depends_ids);
     if (nextDepends.includes(rec.id)) {
       throw new Error("自分自身を先行Ticketに指定することはできません。");
     }
+    const selectedRefs = JSON.parse(values.ref_ids);
+    const refs = initialRefs.filter(ref => selectedRefs.includes(ref.ticket_id));
+    for (const ticketId of selectedRefs) {
+      if (!refs.some(ref => ref.ticket_id === ticketId)) refs.push({ ticket_id: ticketId });
+    }
     const patch = {
       resume: values.resume.trim() || null,
-      refs: parseRefsTextarea(values.refs),
+      refs,
       artifacts: lines(values.artifacts),
     };
     const changed = dependsChanged(nextDepends);
@@ -4313,7 +4306,6 @@ function openEditTicketDialog(ticket) {
       id: rec.id,
       revision: ticket.revision,
       patch,
-      display: { summary: values.summary.trim() },
       reason: changed ? requireText(values.reason, "先行Ticketの変更理由") : undefined,
     });
     showToast(updated?.revision === ticket.revision ? "同じ内容のため変更はありませんでした" : "Ticketを更新しました");
@@ -4331,14 +4323,114 @@ function openEditTicketDialog(ticket) {
     }
     depSec.append(buildDependsEditor(initialDepends, rec.id));
     fixedBox.after(depSec);
+    const references = node("div", "field-label", "関連参照");
+    references.append(buildMultiPicker({
+      name: "ref_ids", label: "関連チケット", initialIds: initialRefs.map(ref => ref.ticket_id),
+      options: referenceOptions, excludeTicketId: rec.id,
+      placeholder: "題名・チケット ID で検索",
+    }));
+    depSec.after(references);
     const depends = depSec.querySelector('[name="depends_ids"]');
     const reason = container.querySelector('[name="reason"]');
     const updateReason = () => {
-      reason.required = dependsChanged(parseDependsInput(depends.value));
+      reason.required = dependsChanged(JSON.parse(depends.value));
       reason.closest("label").hidden = !reason.required;
     };
     depends.addEventListener("change", updateReason);
     updateReason();
+  });
+}
+
+function openTicketKnowledgeDialog(ticket) {
+  const rec = ticket.record;
+  const options = (state.snapshot?.knowledge || []).map(({ record }) => ({
+    id: record.id,
+    title: lines(record.content)[0] || record.id,
+    searchText: record.content,
+  }));
+  openDialog("作業文脈のKnowledge", [], async values => {
+    const knowledges = JSON.parse(values.knowledge_ids);
+    await perform("ticket.update", {
+      id: rec.id,
+      revision: ticket.revision,
+      patch: { knowledges },
+    });
+    showToast("作業文脈を更新しました");
+  }, "保存", fields => {
+    fields.append(buildMultiPicker({
+      name: "knowledge_ids", label: "Knowledge", initialIds: rec.knowledges || [],
+      options, placeholder: "本文・ID で検索",
+    }));
+  });
+}
+
+function openTicketHandoffDialog(ticket, task) {
+  const ticketId = ticket.record.id;
+  const jobIds = new Set((ticket.record.jobs || []).map(job => job.id));
+  const handoffs = task.record.handoffs || (task.record.handoff ? [task.record.handoff] : []);
+  const entries = handoffs.map(handoff => ({
+    handoff,
+    owned: handoff.current_ticket_id === ticketId
+      || (!handoff.current_ticket_id && jobIds.has(handoff.current_job_id)),
+    addressed: (handoff.received_by_ticket_id || handoff.target_ticket_id) === ticketId,
+  }));
+  openDialog("申し送りを編集", [
+    { name: "new_handoff", label: "新しい申し送り", type: "textarea" },
+  ], async values => {
+    const next = [];
+    for (const entry of entries) {
+      const handoff = { ...entry.handoff };
+      if (entry.removed) {
+        if (entry.owned) {
+          delete handoff.current_ticket_id;
+          delete handoff.current_job_id;
+        }
+        if (entry.addressed) {
+          delete handoff.target_ticket_id;
+          delete handoff.received_by_ticket_id;
+        }
+        if (!handoff.current_ticket_id && !handoff.current_job_id
+          && !handoff.target_ticket_id && !handoff.received_by_ticket_id) continue;
+      } else if (entry.input && entry.input.value !== (handoff.context || "")) {
+        const context = entry.input.value.trim();
+        if (context) handoff.context = context;
+        else delete handoff.context;
+      }
+      next.push(handoff);
+    }
+    const context = values.new_handoff.trim();
+    if (context) next.push({ current_ticket_id: ticketId, context });
+    const patch = { handoffs: next };
+    if (task.record.handoff) patch.handoff = null;
+    await perform("task.update", { id: task.record.id, revision: task.revision, patch });
+    showToast("申し送りを更新しました");
+  }, "保存", fields => {
+    const list = node("div", "modal-row-list");
+    for (const entry of entries) {
+      if (!entry.owned && !entry.addressed) continue;
+      const handoff = entry.handoff;
+      const row = node("div", "job-plan");
+      if (entry.owned) {
+        const label = field({ label: "申し送り", type: "textarea", value: handoff.context || "" });
+        entry.input = label.querySelector("textarea");
+        row.append(label);
+      } else if (handoff.context) {
+        row.append(node("p", "detail-text", handoff.context));
+      }
+      for (const detail of [handoff.stop_position, ...(handoff.blockers || []), ...(handoff.notes || [])]) {
+        if (detail) row.append(node("p", "detail-text", detail));
+      }
+      const remove = node("button", "btn secondary sm", "解除");
+      remove.type = "button";
+      remove.onclick = () => {
+        entry.removed = true;
+        row.remove();
+        fields.querySelector('[name="new_handoff"]').focus();
+      };
+      row.append(remove);
+      list.append(row);
+    }
+    if (list.childElementCount) fields.prepend(list);
   });
 }
 
