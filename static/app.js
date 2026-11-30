@@ -54,56 +54,13 @@ try {
 }
 document.documentElement.toggleAttribute("data-terminal-browser", terminalBrowser);
 
-function getBridge() {
-  return typeof window !== "undefined" && window.TTJ_BRIDGE ? window.TTJ_BRIDGE : null;
-}
-
-function isOrcaPanelMode() {
-  return getBridge()?.mode === "orca-panel";
-}
-
-function assetUrl(path) {
-  if (typeof path !== "string" || !path) return path;
-  const base = typeof getBridge()?.assetBase === "string" ? getBridge().assetBase.replace(/\/+$/, "") : "";
-  if (!base || !path.startsWith("/")) return path;
-  return base + path;
-}
-
-function loadInitialRoute() {
-  if (isOrcaPanelMode()) {
-    let savedView = null;
-    try {
-      const stored = localStorage.getItem("ttjweb-orca-view");
-      if (stored && Object.hasOwn(VIEWS, stored)) savedView = stored;
-    } catch {
-      // Ignore
-    }
-    const fallbackView = Object.hasOwn(VIEWS, getBridge()?.defaultView) ? getBridge().defaultView : "list";
-    return {
-      view: savedView || fallbackView,
-      projectId: null,
-      taskId: null,
-      ticketId: null,
-      modal: null,
-      jobId: null,
-      knowledgeId: null,
-    };
-  }
-  return parseRoute(location.href);
-}
-
-function treeDirectionStorageKey() {
-  return isOrcaPanelMode() ? "ttjweb-orca-tree-direction" : "ttjweb-tree-direction";
-}
-
 function defaultTreeDirection() {
-  if (isOrcaPanelMode()) return "vertical";
   return (typeof window !== "undefined" && window.innerWidth <= 600) ? "vertical" : "horizontal";
 }
 
 function loadSavedTreeDirection() {
   try {
-    const saved = localStorage.getItem(treeDirectionStorageKey());
+    const saved = localStorage.getItem("ttjweb-tree-direction");
     if (saved === "horizontal" || saved === "vertical") return saved;
   } catch {
     // Ignore
@@ -113,7 +70,7 @@ function loadSavedTreeDirection() {
 
 function saveTreeDirection(dir) {
   try {
-    localStorage.setItem(treeDirectionStorageKey(), dir);
+    localStorage.setItem("ttjweb-tree-direction", dir);
   } catch {
     // Ignore
   }
@@ -130,12 +87,11 @@ function loadInitialTreeDirection(route) {
   return { direction: defaultTreeDirection(), explicit: false };
 }
 
-const initialRoute = loadInitialRoute();
+const initialRoute = parseRoute(location.href);
 const initialTreeDir = loadInitialTreeDirection(initialRoute);
-const requestedProfile = isOrcaPanelMode() ? null : new URLSearchParams(location.search).get("profile");
+const requestedProfile = new URLSearchParams(location.search).get("profile");
 let leavingProfile = false;
 let connectionStatus = "接続を確認中";
-let externalThemeScheme = null;
 
 const state = {
   projects: [],
@@ -229,7 +185,7 @@ function node(tag, className, text) {
 
 function svgIcon(url, className = "") {
   const span = node("span", "svg-icon" + (className ? " " + className : ""));
-  span.style.setProperty("--icon-url", `url('${assetUrl(url)}')`);
+  span.style.setProperty("--icon-url", `url('${url}')`);
   span.setAttribute("aria-hidden", "true");
   return span;
 }
@@ -428,7 +384,7 @@ function renderIconGraphic(input, customIcons = state.customIcons, extraClass = 
   const asset = jobIconAsset(input, customIcons);
   if (asset.renderMode === "img") {
     const img = node("img", "job-icon-img");
-    img.src = assetUrl(asset.src);
+    img.src = asset.src;
     img.alt = "";
     img.width = 12;
     img.height = 12;
@@ -522,21 +478,17 @@ function connected(ready) {
    Theme & TimeZone Persistence
    ================================ */
 function loadThemeMode() {
-  const fallback = isOrcaPanelMode() ? "system" : "light";
   try {
     const saved = localStorage.getItem("ttjweb-theme");
-    return ["system", "light", "dark"].includes(saved) ? saved : fallback;
+    return ["system", "light", "dark"].includes(saved) ? saved : "light";
   } catch {
-    return fallback;
+    return "light";
   }
 }
 
 function resolveTheme(mode) {
   if (mode === "dark") return "dark";
   if (mode === "light") return "light";
-  if (externalThemeScheme === "dark" || externalThemeScheme === "light") {
-    return externalThemeScheme;
-  }
   return systemColorScheme?.matches ? "dark" : "light";
 }
 
@@ -546,21 +498,19 @@ function applyTheme(mode, { persist = true } = {}) {
   document.documentElement.dataset.theme = state.resolvedTheme;
 
   const isDark = state.resolvedTheme === "dark";
-  const brandSrc = assetUrl(isDark ? "/assets/app-icon.png" : "/assets/app-icon-light.png");
-  if (!isOrcaPanelMode()) {
-    const favicon = $("favicon");
-    if (!favicon || favicon.getAttribute("href") !== brandSrc) {
-      const nextFavicon = document.createElement("link");
-      nextFavicon.id = "favicon";
-      nextFavicon.rel = "icon";
-      nextFavicon.type = "image/png";
-      nextFavicon.setAttribute("sizes", "512x512");
-      nextFavicon.setAttribute("href", brandSrc);
-      if (favicon) {
-        favicon.replaceWith(nextFavicon);
-      } else {
-        document.head.append(nextFavicon);
-      }
+  const brandSrc = isDark ? "/assets/app-icon.png" : "/assets/app-icon-light.png";
+  const favicon = $("favicon");
+  if (!favicon || favicon.getAttribute("href") !== brandSrc) {
+    const nextFavicon = document.createElement("link");
+    nextFavicon.id = "favicon";
+    nextFavicon.rel = "icon";
+    nextFavicon.type = "image/png";
+    nextFavicon.setAttribute("sizes", "512x512");
+    nextFavicon.setAttribute("href", brandSrc);
+    if (favicon) {
+      favicon.replaceWith(nextFavicon);
+    } else {
+      document.head.append(nextFavicon);
     }
   }
   const brandImg = $("brand-icon");
@@ -571,7 +521,7 @@ function applyTheme(mode, { persist = true } = {}) {
   const icon = $("theme-icon");
   const btn = $("theme-toggle");
   if (icon && btn) {
-    icon.style.setProperty("--icon-url", `url('${assetUrl(`/icons/${isDark ? "sun" : "moon"}.svg`)}')`);
+    icon.style.setProperty("--icon-url", `url('/icons/${isDark ? "sun" : "moon"}.svg')`);
     const label = isDark ? "ライトテーマへ切替" : "ダークテーマへ切替";
     btn.title = label;
     btn.setAttribute("aria-label", label);
@@ -838,19 +788,11 @@ function profileUrl(url, profile = state.config.profile ?? requestedProfile) {
 }
 
 function syncUrl(mode = "replace") {
-  if (!isOrcaPanelMode()) {
-    const next = profileUrl(routeUrl(currentRouteState()));
-    const current = location.pathname + location.search;
-    if (mode !== "none" && next !== current) {
-      if (mode === "push") history.pushState({}, "", next);
-      else history.replaceState({}, "", next);
-    }
-  } else {
-    try {
-      localStorage.setItem("ttjweb-orca-view", state.view);
-    } catch {
-      // Ignore
-    }
+  const next = profileUrl(routeUrl(currentRouteState()));
+  const current = location.pathname + location.search;
+  if (mode !== "none" && next !== current) {
+    if (mode === "push") history.pushState({}, "", next);
+    else history.replaceState({}, "", next);
   }
   const projectTitle = state.snapshot?.project?.record?.name;
   const viewTitle = VIEWS[state.view] || VIEWS.tree;
@@ -858,10 +800,6 @@ function syncUrl(mode = "replace") {
 }
 
 async function fetchMeta() {
-  const bridge = getBridge();
-  if (bridge && typeof bridge.getMeta === "function") {
-    return await bridge.getMeta();
-  }
   const response = await fetch(profileUrl("/api/meta"), { cache: "no-store" });
   if (response.status === 401) {
     location.reload();
@@ -876,12 +814,6 @@ async function api(method, params = {}, signal) {
   if (leavingProfile) throw new DOMException("接続先を切り替えています。", "AbortError");
   if (!method.endsWith(".list") && !method.endsWith(".get") && !method.endsWith(".snapshot") && method !== "events.wait") {
     params = { ...params, operation: crypto.randomUUID() };
-  }
-  const bridge = getBridge();
-  if (bridge && typeof bridge.call === "function") {
-    const result = await bridge.call(method, params, { signal });
-    connected(true);
-    return result;
   }
   const response = await fetch(profileUrl("/api/call"), {
     method: "POST",
@@ -1091,7 +1023,6 @@ function switchView(view, historyMode = "push") {
 }
 
 async function watch(epoch, cursor) {
-  if (getBridge()?.disableWatch) return;
   watchAbort = new AbortController();
   const controller = watchAbort;
   while (epoch === generation) {
@@ -2006,7 +1937,7 @@ function renderList() {
     }
     scroll.append(empty);
   } else {
-    const compactList = isOrcaPanelMode() || window.innerWidth <= 480;
+    const compactList = window.innerWidth <= 480;
     const maxListJobs = compactList ? 4 : 8;
     for (const item of rows) {
       const isTask = item.kind === "task";
@@ -2904,9 +2835,7 @@ function renderSettingsPanel() {
     };
     sections.push(detailSection("Core プロファイル", select, status));
   } else {
-    const help = isOrcaPanelMode()
-      ? "接続先はサーバーの「起動設定」にある「--home パス」で指定できます。"
-      : "このサーバーは接続先が固定されています。設定から切り替えるには、サーバー起動時に --profiles で接続先を登録してください。";
+    const help = "このサーバーは接続先が固定されています。設定から切り替えるには、サーバー起動時に --profiles で接続先を登録してください。";
     sections.push(detailSection("Core プロファイル", node("p", "helper", help)));
   }
 
@@ -2957,7 +2886,7 @@ function renderSettingsPanel() {
   if (readOnly && !isLegacy()) {
     connChildren.unshift(node("p", "helper", "このサーバーは --read-only で起動されているため、作成・編集・削除・実行操作は無効化されています。"));
   }
-  if (authEnabled && !isOrcaPanelMode()) {
+  if (authEnabled) {
     const logoutRow = node("div", "modal-actions");
     const logoutBtn = node("button", "btn secondary sm", "ログアウト");
     logoutBtn.type = "button";
@@ -4779,11 +4708,11 @@ document.addEventListener("keydown", event => {
   }
 });
 
-let lastCompactListMode = isOrcaPanelMode() || window.innerWidth <= 480;
+let lastCompactListMode = window.innerWidth <= 480;
 window.addEventListener("resize", () => {
   if (filterPopoverOpen) positionFilterPopover();
   refreshHScrollBars();
-  const nextCompact = isOrcaPanelMode() || window.innerWidth <= 480;
+  const nextCompact = window.innerWidth <= 480;
   if (nextCompact !== lastCompactListMode) {
     lastCompactListMode = nextCompact;
     if (state.view === "list" && state.snapshot) renderList();
@@ -4867,7 +4796,6 @@ $("dialog").addEventListener("click", event => {
 });
 
 window.addEventListener("popstate", () => {
-  if (isOrcaPanelMode()) return;
   const route = parseRoute(location.href);
   state.view = route.view;
   const nextDir = route.dir || loadSavedTreeDirection() || defaultTreeDirection();
@@ -4889,7 +4817,7 @@ window.addEventListener("popstate", () => {
   render();
 });
 
-/* Bootstrap & Host Integration Hooks */
+/* Bootstrap */
 state.customIcons = loadCustomIcons();
 state.timeZone = loadTimeZone();
 applyTheme(loadThemeMode(), { persist: false });
@@ -4898,10 +4826,6 @@ initHScrollBars();
 async function bootstrapApp() {
   try {
     const meta = await fetchMeta();
-    if (meta && meta.disabled) {
-      connected(false);
-      return { ok: false, disabled: true };
-    }
     state.config = {
       actor: "ttjweb",
       protocol: CURRENT_PROTOCOL,
@@ -4939,30 +4863,6 @@ window.addEventListener("pageshow", event => {
   if (event.persisted && state.config.profiles) location.reload();
 });
 
-async function refreshNow({ silent = true } = {}) {
-  try {
-    const meta = await fetchMeta();
-    if (meta && meta.disabled) {
-      connected(false);
-      return { ok: false, disabled: true };
-    }
-    if (meta) {
-      state.config = { ...state.config, ...meta };
-    }
-    await loadPeople();
-    state.projects = (await api("project.list")).items;
-    await (state.projectId ? refresh(generation, "replace") : loadProjects(null, null, "replace"));
-    clearError();
-    connected(true);
-    if (!silent) showToast("最新の状態を読み込みました");
-    return { ok: true };
-  } catch (error) {
-    connected(false);
-    if (!silent) showError(error);
-    return { ok: false, error };
-  }
-}
-
 function pauseApp() {
   generation++;
   watchAbort?.abort();
@@ -4970,36 +4870,4 @@ function pauseApp() {
   connected(false);
 }
 
-function applyExternalTheme(scheme) {
-  if (scheme !== "dark" && scheme !== "light") return;
-  externalThemeScheme = scheme;
-  if (state.themeMode === "system") {
-    applyTheme("system", { persist: false });
-  }
-}
-
-window.TTJ_APP = {
-  start: bootstrapApp,
-  reload: bootstrapApp,
-  refreshNow,
-  pause: pauseApp,
-  applyExternalTheme,
-  showToast,
-  setTreeDirection,
-  getRouteUrl: () => routeUrl(currentRouteState()),
-  getState: () => ({
-    view: state.view,
-    treeDirection: state.treeDirection,
-    projectId: state.projectId,
-    taskId: state.taskId,
-    ticketId: state.ticketId,
-    route: currentRouteState(),
-    readOnly: isReadOnly(),
-    themeMode: state.themeMode,
-    resolvedTheme: state.resolvedTheme,
-  }),
-};
-
-if (!getBridge()?.deferBootstrap) {
-  bootstrapApp();
-}
+bootstrapApp();
