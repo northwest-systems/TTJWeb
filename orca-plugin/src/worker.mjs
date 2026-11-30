@@ -737,14 +737,8 @@ async function callTtjCoreWhitelisted(config, method, rawParams, { signal } = {}
   if (READ.has(method)) {
     return execTtjCoreRpc(config, method, params, { signal });
   }
-  if (method === "task.purge") {
-    if (typeof params.reason !== "string" || !params.reason.trim()) {
-      delete params.reason;
-    } else {
-      params.reason = params.reason.trim();
-    }
-  } else if (typeof params.reason !== "string" || !params.reason.trim()) {
-    params.reason = `TTJWeb: ${method}`;
+  if (typeof params.reason !== "string" || !params.reason.trim()) {
+    delete params.reason;
   } else {
     params.reason = params.reason.trim();
   }

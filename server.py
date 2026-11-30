@@ -395,18 +395,11 @@ class CoreClient:
                 raise CoreError("この操作は読み取り専用の接続先では利用できません。", -32601)
         if method in READ:
             return self.invoke(method, params)
-        if method == "task.purge":
-            reason = params.get("reason")
-            if not isinstance(reason, str) or not reason.strip():
-                params.pop("reason", None)
-            else:
-                params["reason"] = reason.strip()
+        reason = params.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            params.pop("reason", None)
         else:
-            reason = params.get("reason")
-            if not isinstance(reason, str) or not reason.strip():
-                params["reason"] = "TTJWeb: " + method
-            else:
-                params["reason"] = reason.strip()
+            params["reason"] = reason.strip()
         if method in MANAGE:
             params.update(actor=[self.actor], mode="management")
         else:

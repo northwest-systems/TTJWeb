@@ -95,7 +95,7 @@ class AuthorityTests(unittest.TestCase):
             "ticket.create", "ticket.update", "ticket.delete",
             "worker.create", "worker.update", "worker.delete",
             "knowledge.create", "knowledge.update", "knowledge.delete",
-            "status.set",
+            "status.set", "job.create",
         ]
         for method in methods:
             self.core.calls.clear()
@@ -104,10 +104,7 @@ class AuthorityTests(unittest.TestCase):
             self.assertEqual(called_method, method)
             self.assertEqual(params["actor"], ["trusted-owner"], method)
             self.assertEqual(params["mode"], "management", method)
-            if method == "task.purge":
-                self.assertNotIn("reason", params)
-            else:
-                self.assertTrue(params.get("reason"), method)
+            self.assertNotIn("reason", params, method)
 
     def test_task_purge_strips_empty_reason_and_preserves_explicit_reason(self):
         self.core.request("task.purge", {"id": "tsk-abcdef-1", "revision": 2, "reason": ""})
@@ -117,14 +114,14 @@ class AuthorityTests(unittest.TestCase):
         self.core.request("task.purge", {"id": "tsk-abcdef-1", "revision": 2, "reason": " explicit "})
         self.assertEqual(self.core.calls[-1][1]["reason"], "explicit")
 
-    def test_blank_or_whitespace_reason_falls_back_to_default_on_mutations(self):
+    def test_blank_or_whitespace_reason_is_omitted_on_mutations(self):
         for raw_reason in ["", "   ", None]:
             self.core.calls.clear()
             self.core.request("task.update", {"id": "tsk-abcdef-1", "revision": 1, "patch": {}, "reason": raw_reason})
-            self.assertEqual(self.core.calls[-1][1]["reason"], "TTJWeb: task.update")
+            self.assertNotIn("reason", self.core.calls[-1][1])
         self.core.calls.clear()
         self.core.request("run.finish", {"ticket_id": "tkt-abcdef-1", "id": "run-abcdef-1", "revision": 2, "result": "succeeded", "reason": "   "})
-        self.assertEqual(self.core.calls[-1][1]["reason"], "TTJWeb: run.finish")
+        self.assertNotIn("reason", self.core.calls[-1][1])
 
     def test_knowledge_read_methods_are_whitelisted_and_strip_actor_mode(self):
         self.core.request("knowledge.get", {"id": "knw-abcdef-1", "include_deleted": True, "actor": ["forged"], "mode": "management"})

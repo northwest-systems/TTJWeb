@@ -186,7 +186,7 @@ class RealCoreE2ETests(unittest.TestCase):
                 "revision": tsk["revision"],
                 "patch": {"title": "E2E Task Edited", "criteria": ["基準1", "基準2"], "deadline": None},
                 "display": {"summary": ""},
-                "reason": "   ",
+                "reason": "基準の抜けを補う",
             },
         )
 
