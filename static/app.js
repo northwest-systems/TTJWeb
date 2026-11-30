@@ -27,6 +27,7 @@ import {
   canPurgeTask,
   canDeleteProject,
   formatTimestamp,
+  formatEventTime,
   parseRoute,
   routeUrl,
   recordTitle,
@@ -938,24 +939,20 @@ function lines(value) {
   return String(value || "").split(/\r?\n/).map(line => line.trim()).filter(Boolean);
 }
 
-function parseDeadlineInput(raw) {
-  const trimmed = String(raw || "").trim();
-  if (!trimmed) return null;
-  // Already has timezone Z or +HH:MM / -HH:MM
-  if (/[zZ]|[+-]\d{2}:\d{2}$/.test(trimmed)) return trimmed.replace(" ", "T");
-  // Convert YYYY-MM-DD HH:MM(:SS) or datetime-local using active timeZone preference
-  const normalized = trimmed.replace(" ", "T");
-  const withSeconds = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(normalized) ? `${normalized}:00` : normalized;
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(withSeconds)) {
-    if (state.timeZone === "UTC") return `${withSeconds}Z`;
-    if (state.timeZone === "JST") return `${withSeconds}+09:00`;
-    const offset = -new Date().getTimezoneOffset();
-    const sign = offset < 0 ? "-" : "+";
-    const abs = Math.abs(offset);
-    const pad = n => String(n).padStart(2, "0");
-    return `${withSeconds}${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
+function deadlinePickerValue(value, timeZone) {
+  if (!value) return "";
+  const { dateLabel, timeLabel } = formatEventTime(value, timeZone);
+  return timeLabel === "--:--" ? "" : `${dateLabel}T${timeLabel}`;
+}
+
+function parseDeadlineInput(value, timeZone) {
+  if (!value) return null;
+  const zoneSuffix = timeZone === "UTC" ? "Z" : timeZone === "JST" ? "+09:00" : "";
+  const date = new Date(`${value}:00${zoneSuffix}`);
+  if (!Number.isFinite(date.getTime()) || deadlinePickerValue(date, timeZone) !== value) {
+    throw new Error("選択したタイムゾーンで有効な期限を指定してください。");
   }
-  return trimmed;
+  return date.toISOString();
 }
 
 function requireText(value, label) {
@@ -3799,15 +3796,16 @@ function openDeleteCustomIconDialog(key) {
 
 /* --- Task CRUD --- */
 function openNewTaskDialog() {
+  const timeZone = state.timeZone;
   openDialog("Taskを追加", [
     { name: "title", required: true, label: "題名", placeholder: "作業を識別する題名" },
     { name: "criteria", required: true, label: "完了条件（1行に1つ）", type: "textarea" },
-    { name: "deadline", label: "期限（任意・例: 2026-12-31 18:00 または RFC3339）", required: false, placeholder: "2026-12-31 18:00" },
+    { name: "deadline", label: `期限（任意・${TIME_ZONES[timeZone]}）`, type: "datetime-local", required: false },
   ], async values => {
     const title = requireText(values.title, "題名");
     const criteria = requireLines(values.criteria, "完了条件");
     const record = { title, criteria };
-    const deadline = parseDeadlineInput(values.deadline);
+    const deadline = parseDeadlineInput(values.deadline, timeZone);
     if (deadline) record.deadline = deadline;
     const params = { parent: state.projectId, record };
     const task = await api("task.create", params);
@@ -3821,18 +3819,22 @@ function openNewTaskDialog() {
 
 function openEditTaskDialog(task) {
   const rec = task.record;
+  const timeZone = state.timeZone;
+  const initialDeadline = deadlinePickerValue(rec.deadline, timeZone);
   openDialog("Taskを編集", [
     { name: "title", required: true, label: "題名", value: recordTitle(rec), placeholder: "作業を識別する題名" },
     { name: "criteria", required: true, label: "完了条件（1行に1つ）", type: "textarea", value: (rec.criteria || []).join("\n") },
-    { name: "deadline", label: "期限（空欄で解除・例: 2026-12-31 18:00）", required: false, value: rec.deadline || "" },
+    { name: "deadline", label: `期限（空欄で解除・${TIME_ZONES[timeZone]}）`, type: "datetime-local", required: false, value: initialDeadline },
   ], async values => {
     const title = requireText(values.title, "題名");
     const criteria = requireLines(values.criteria, "完了条件");
     const patch = {
       title,
       criteria,
-      deadline: parseDeadlineInput(values.deadline),
     };
+    if (values.deadline !== initialDeadline) {
+      patch.deadline = parseDeadlineInput(values.deadline, timeZone);
+    }
     const params = {
       id: rec.id,
       revision: task.revision,
