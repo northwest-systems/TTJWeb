@@ -3433,6 +3433,7 @@ function render() {
    Form Dialogs & Full CRUD Flows
    ================================ */
 function field(definition) {
+  if (definition.type === "icon-select") return buildIconSelect(definition);
   const label = node("label", definition.type === "checkbox" ? "check-field" : "", definition.label);
   let input;
   if (definition.type === "select") {
@@ -3457,6 +3458,55 @@ function field(definition) {
   if (definition.type === "checkbox") label.prepend(input);
   else label.append(input);
   return label;
+}
+
+function buildIconSelect({ name, label, value, options }) {
+  const field = node("div", "field-label");
+  const disclosure = node("details", "icon-select");
+  const summary = node("summary", "btn secondary icon-select-summary");
+  const selected = node("span", "icon-select-item");
+  const choices = node("div", "icon-select-options");
+  choices.setAttribute("role", "group");
+  choices.setAttribute("aria-label", label);
+  const input = document.createElement("input");
+  input.type = "hidden";
+  input.name = name;
+
+  const buttons = new Map();
+  function select(option) {
+    input.value = option.value;
+    selected.replaceChildren(renderIconGraphic(option.value), node("span", "", option.label));
+    summary.setAttribute("aria-label", `${label} ${option.label}`);
+    for (const [key, button] of buttons) {
+      button.setAttribute("aria-pressed", String(key === option.value));
+    }
+  }
+
+  for (const option of options) {
+    const button = node("button", "icon-select-item");
+    button.type = "button";
+    button.append(renderIconGraphic(option.value), node("span", "", option.label));
+    button.onclick = () => {
+      select(option);
+      disclosure.open = false;
+      summary.focus();
+    };
+    buttons.set(option.value, button);
+    choices.append(button);
+  }
+  summary.append(selected);
+  disclosure.append(summary, choices);
+  disclosure.addEventListener("keydown", event => {
+    if (event.key === "Escape" && disclosure.open) {
+      event.preventDefault();
+      event.stopPropagation();
+      disclosure.open = false;
+      summary.focus();
+    }
+  });
+  select(options.find(option => option.value === value) || options[0]);
+  field.append(node("span", "", label), input, disclosure);
+  return field;
 }
 
 function openDialog(title, definitions, save, submit = "保存", setup = null, { danger = false } = {}) {
@@ -4033,7 +4083,7 @@ function buildDependsEditor(initialIds = [], excludeTicketId = null) {
 function jobPlanFields() {
   return [
     { name: "job-title", required: true, label: "題名（必須）", placeholder: "作業を識別する題名" },
-    { name: "job-icon", label: "アイコンキー", type: "select", value: "job", options: allJobIconOptions(state.customIcons) },
+    { name: "job-icon", label: "アイコンキー", type: "icon-select", value: "job", options: allJobIconOptions(state.customIcons) },
     { name: "job-instructions", label: "手順（任意）", type: "textarea", required: false },
     { name: "job-criteria", required: true, label: "Jobの完了条件（1行に1つ）", type: "textarea" },
     { name: "job-run", label: "Runを使う", type: "checkbox", required: false },

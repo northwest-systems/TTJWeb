@@ -2016,6 +2016,71 @@ dialog[open] {
   color: var(--muted);
 }
 
+.icon-select-summary {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  list-style: none;
+}
+
+.icon-select-summary::-webkit-details-marker {
+  display: none;
+}
+
+.icon-select-summary::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-right: 1px solid currentColor;
+  border-bottom: 1px solid currentColor;
+  transform: rotate(45deg);
+  margin-top: -3px;
+}
+
+.icon-select[open] > .icon-select-summary::after {
+  transform: rotate(225deg);
+  margin-top: 3px;
+}
+
+.icon-select-options {
+  display: grid;
+  max-height: 12rem;
+  overflow-y: auto;
+  margin-top: 4px;
+  padding: 3px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.icon-select-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  text-align: left;
+}
+
+.icon-select-item > :is(.svg-icon, .job-icon-img) {
+  flex: none;
+}
+
+button.icon-select-item {
+  padding: 5px 8px;
+  color: var(--fg);
+  background: transparent;
+  border: 0;
+  border-radius: 3px;
+  font: inherit;
+  cursor: pointer;
+}
+
+button.icon-select-item[aria-pressed="true"],
+:where(:root:not([data-terminal-browser])) button.icon-select-item:hover {
+  background: var(--surface);
+}
+
 .form-fields label.check-field {
   flex-direction: row;
   align-items: center;
