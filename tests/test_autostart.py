@@ -34,7 +34,7 @@ class AutostartTests(unittest.TestCase):
             ])
 
     def test_windows_task_keeps_executable_and_quoted_arguments_separate(self):
-        command = ["C:/Program Files/Python/python.exe", "C:/Web files/ttjweb", "_launch-autostart", "C:/Web data"]
+        command = ["Program Files/Python/python.exe", "Web files/ttjweb", "_launch-autostart", "Web data"]
         with patch("autostart.subprocess.run") as run:
             autostart.windows_task("register", command)
         args, kwargs = run.call_args
@@ -42,7 +42,7 @@ class AutostartTests(unittest.TestCase):
         self.assertEqual(json.loads(kwargs["input"]), {
             "action": "register",
             "program": command[0],
-            "arguments": '"C:/Web files/ttjweb" _launch-autostart "C:/Web data"',
+            "arguments": '"Web files/ttjweb" _launch-autostart "Web data"',
             "directory": str(Path(command[1]).parent),
         })
         self.assertTrue(kwargs["check"])
