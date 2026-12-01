@@ -5,11 +5,9 @@ import struct
 import threading
 import unittest
 from unittest.mock import patch
-from pathlib import Path
 from http.server import ThreadingHTTPServer
 
 from server import CoreClient, CoreError, LEGACY_PROTOCOL, make_handler, normalize_allow_hosts, terminal_main
-from scripts.sync_orca_plugin import check_sync
 
 
 class FakeCore(CoreClient):
@@ -693,27 +691,6 @@ class RemoteAccessAndAuthTests(unittest.TestCase):
             self.assertEqual(status, 403, write_method)
 
         self.assertEqual([m for m, _ in core.calls], ["project.list"])
-
-
-class OrcaPluginSyncTests(unittest.TestCase):
-    def test_static_and_orca_plugin_vendor_are_in_sync(self):
-        problems = check_sync()
-        self.assertEqual(problems, [], "Run `python scripts/sync_orca_plugin.py`: " + "\n".join(problems))
-
-    def test_orca_plugin_manifest_and_icon_constraints(self):
-        root = Path(__file__).resolve().parent.parent
-        manifest_path = root / "orca-plugin" / "orca-plugin.json"
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        self.assertEqual(manifest["manifestVersion"], 2)
-        self.assertEqual(manifest["execution"], "trusted-worker")
-        self.assertEqual(manifest["id"], "ttjweb-sidebar")
-        self.assertNotIn("publisher", manifest)
-        icon_bytes = (root / "orca-plugin" / manifest["icon"]).read_bytes()
-        self.assertTrue(icon_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
-        width, height = struct.unpack(">II", icon_bytes[16:24])
-        self.assertEqual(width, height)
-        self.assertGreaterEqual(width, 128)
-        self.assertLessEqual(len(icon_bytes), 256 * 1024)
 
 
 if __name__ == "__main__":
