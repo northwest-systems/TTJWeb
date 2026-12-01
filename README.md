@@ -21,12 +21,11 @@ URLで4つの表示形式を切り替えられます。ブラウザの戻る・�
 
 ## 起動する
 
-まずCoreのホスト側で管理主体ttjwebを許可し、利用するprofileを起動します。既存Coreで管理主体を変更した場合は、そのCoreの再起動が必要です。TTJWebは管理権限を自動付与しません。
+先に利用する TTJCore のプロファイルを起動します。
 
 PowerShell 7：
 
 ~~~powershell
-$env:TTJCORE_MANAGEMENT_ACTORS = '["ttjweb"]'
 ttjcore --home ~/sample/path/sample.profile ensure
 uv run --managed-python --script server.py --home ~/sample/path/sample.profile
 ~~~
@@ -34,12 +33,11 @@ uv run --managed-python --script server.py --home ~/sample/path/sample.profile
 Bash：
 
 ~~~bash
-export TTJCORE_MANAGEMENT_ACTORS='["ttjweb"]'
 ttjcore --home ~/sample/path/sample.profile ensure
 uv run --managed-python --script server.py --home ~/sample/path/sample.profile
 ~~~
 
-表示されたhttp://127.0.0.1:8765を開きます。CoreがPATHにない場合は--coreに実行ファイルのパス（例: `~/sample/path/ttjcore`）、ポートを変える場合は--portを指定します。--port 0は空きポートを使います。--actorで管理主体を変える場合はCoreにも同じ主体の許可が必要です。
+表示されたhttp://127.0.0.1:8765を開きます。CoreがPATHにない場合は--coreに実行ファイルのパス（例: `~/sample/path/ttjcore`）、ポートを変える場合は--portを指定します。--port 0は空きポートを使います。--actorで操作履歴に記録する主体名を指定できます。
 
 複数の起動済み Core を同じ TTJWeb で参照するには、サーバー側の JSON ファイルを `uv run --managed-python --script server.py --profiles profiles.json` で指定し、画面の「設定」から Core プロファイルを選びます。配列の先頭が既定の接続先です。`command` には実行ファイルと起動引数を配列で指定します。`home` を省略すると Core 側の既定プロファイルを使い、`actor` を省略すると `ttjweb` を使います。TTJ/1.0.0 と TTJ/1.1.0 の接続先は閲覧専用です。
 
@@ -126,7 +124,7 @@ uv run --managed-python --script ttjweb autostart unregister
 
 ## 接続と権限
 
-デフォルトではサーバーは `127.0.0.1` だけで待ち受け、`127.0.0.1:<port>` / `localhost:<port>` の `Host` と同じ画面の `http://<Host>` `Origin` からの JSON 操作だけを受け付けます。Core の IPC token や DB をブラウザへ公開しません。管理 actor はサーバー起動時の設定で固定し、実行 actor は対象 Ticket の担当 Worker とし、現在の Job または Run を照合します。ブラウザから指定された actor や mode を信用しません。
+デフォルトではサーバーは `127.0.0.1` だけで待ち受け、`127.0.0.1:<port>` / `localhost:<port>` の `Host` と同じ画面の `http://<Host>` `Origin` からの JSON 操作だけを受け付けます。Core の IPC token や DB をブラウザへ公開しません。Task等の操作履歴に記録する actor はサーバー起動時の設定で固定し、実行 actor は対象 Ticket の担当 Worker とし、現在の Job または Run を照合します。ブラウザから指定された actor や mode を信用しません。
 
 Core への操作は `ttjcore rpc` で中継します。DB には直接接続せず、Core の revision・認可・原子的な変更と履歴を使います。状態更新は既存 event を待ち受けて再取得します。
 

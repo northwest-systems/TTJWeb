@@ -57,10 +57,21 @@ class AuthorityTests(unittest.TestCase):
     def setUp(self):
         self.core = FakeCore()
 
-    def test_management_identity_is_bound_by_host(self):
-        self.core.request("status.set", {"id": "job-abcdef-1", "actor": ["forged"], "mode": "execution"})
+    def test_task_actor_is_bound_by_host_without_a_role(self):
+        self.core.request("status.set", {"id": "tsk-abcdef-1", "actor": ["forged"], "mode": "execution"})
         self.assertEqual(self.core.calls[-1][1]["actor"], ["trusted-owner"])
-        self.assertEqual(self.core.calls[-1][1]["mode"], "management")
+        self.assertNotIn("mode", self.core.calls[-1][1])
+
+    def test_handoff_uses_the_ticket_worker(self):
+        self.core.request("task.update", {
+            "id": "tsk-abcdef-1", "ticket_id": "tkt-abcdef-1", "revision": 1,
+            "patch": {"handoffs": [{"context": "Continue here"}]}, "actor": ["forged"],
+        })
+        self.assertEqual(self.core.calls[0], ("ticket.snapshot", {"id": "tkt-abcdef-1"}))
+        params = self.core.calls[-1][1]
+        self.assertEqual(params["actor"], ["wkr-abcdef-1"])
+        self.assertEqual(params["ticket_id"], "tkt-abcdef-1")
+        self.assertNotIn("mode", params)
 
     def test_execution_identity_comes_from_current_ticket(self):
         self.core.request("run.finish", {
@@ -69,7 +80,7 @@ class AuthorityTests(unittest.TestCase):
         })
         params = self.core.calls[-1][1]
         self.assertEqual(params["actor"], ["wkr-abcdef-1"])
-        self.assertEqual(params["mode"], "execution")
+        self.assertNotIn("mode", params)
         self.assertNotIn("ticket_id", params)
 
     def test_old_or_unrelated_run_does_not_reach_write(self):
@@ -86,14 +97,14 @@ class AuthorityTests(unittest.TestCase):
                 self.core.request(blocked, {})
         self.assertEqual(self.core.calls, [])
 
-    def test_expanded_manage_crud_methods_bind_host_actor_and_mode(self):
+    def test_unscoped_edits_use_the_host_actor(self):
         methods = [
             "project.create", "project.update", "project.delete",
             "task.create", "task.update", "task.delete", "task.purge",
-            "ticket.create", "ticket.update", "ticket.delete",
+            "ticket.create", "ticket.delete",
             "worker.create", "worker.update", "worker.delete",
             "knowledge.create", "knowledge.update", "knowledge.delete",
-            "status.set", "job.create",
+            "status.set",
         ]
         for method in methods:
             self.core.calls.clear()
@@ -101,7 +112,7 @@ class AuthorityTests(unittest.TestCase):
             called_method, params = self.core.calls[-1]
             self.assertEqual(called_method, method)
             self.assertEqual(params["actor"], ["trusted-owner"], method)
-            self.assertEqual(params["mode"], "management", method)
+            self.assertNotIn("mode", params, method)
             self.assertNotIn("reason", params, method)
 
     def test_task_purge_strips_empty_reason_and_preserves_explicit_reason(self):

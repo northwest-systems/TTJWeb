@@ -32,7 +32,7 @@ READ = {
     "knowledge.list",
     "events.wait",
 }
-MANAGE = {
+EDIT = {
     "project.create",
     "project.update",
     "project.delete",
@@ -53,7 +53,7 @@ MANAGE = {
     "status.set",
 }
 EXECUTE = {"run.start", "run.finish"}
-WRITE = MANAGE | EXECUTE
+WRITE = EDIT | EXECUTE
 LEGACY_PROTOCOL = "TTJ/1.0.0"
 CURRENT_PROTOCOL = "TTJ/1.2.0"
 READ_ONLY_PROTOCOLS = {LEGACY_PROTOCOL, "TTJ/1.1.0"}
@@ -388,7 +388,7 @@ class CoreClient:
         }
 
     def request(self, method, params):
-        if method not in READ | MANAGE | EXECUTE:
+        if method not in READ | WRITE:
             raise CoreError("この操作はTTJWebから利用できません。", -32601)
         params = dict(params)
         params.pop("actor", None)
@@ -410,9 +410,7 @@ class CoreClient:
             params.pop("reason", None)
         else:
             params["reason"] = reason.strip()
-        if method in MANAGE:
-            params.update(actor=[self.actor], mode="management")
-        else:
+        if method in EXECUTE:
             ticket_id = params.pop("ticket_id", None)
             if not isinstance(ticket_id, str) or not ticket_id:
                 raise CoreError("実行対象のTicketが必要です。", -32602)
@@ -426,7 +424,21 @@ class CoreClient:
             if not valid:
                 raise CoreError("対象のJob・Runが変わっています。最新の状態を確認してください。", -32009)
             params["actor"] = [ticket["worker_id"]]
-            params["mode"] = "execution"
+        else:
+            scoped = None
+            if method == "task.update" and "ticket_id" in params:
+                scoped = params["ticket_id"]
+            elif method == "ticket.update":
+                scoped = params.get("id")
+            elif method == "job.create":
+                scoped = params.get("parent")
+            elif method == "status.set" and str(params.get("id")).startswith(("tkt-", "job-")):
+                scoped = params["id"]
+            if scoped is None:
+                params["actor"] = [self.actor]
+            else:
+                snapshot = self.invoke("ticket.snapshot", {"id": scoped})
+                params["actor"] = [snapshot["ticket"]["record"]["worker_id"]]
         return self.invoke(method, params)
 
 
@@ -776,7 +788,7 @@ def main():
     )
     parser.add_argument("--core", default="ttjcore", help="TTJ 1.2.0 対応のttjcore実行ファイル")
     parser.add_argument("--home", help="TTJCoreのprofile")
-    parser.add_argument("--actor", default="ttjweb", help="ホスト側で許可済みの管理主体")
+    parser.add_argument("--actor", default="ttjweb", help="操作履歴に記録する主体名")
     parser.add_argument("--profiles", help="接続先のJSON設定ファイル。先頭のプロファイルが既定")
     parser.add_argument("--port", type=int, default=8765, help="ローカルHTTPポート。0で空きポート")
     parser.add_argument(
