@@ -158,6 +158,22 @@ class RealCoreE2ETests(unittest.TestCase):
         self.assertEqual(status, 200, f"{method} failed with {status}: {data}")
         return data["result"]
 
+    def test_one_shot_creates_a_task_ticket_and_one_job(self):
+        project = self.call_ok("project.create", {"record": {"name": "Quick tasks"}})
+        created = self.call_ok("task.create_one_shot", {
+            "parent": project["record"]["id"],
+            "worker_name": "OneShot worker",
+            "record": {"title": "Verify the release", "criteria": ["The link opens"]},
+        })
+        task = created["task"]["record"]
+        ticket = created["ticket"]["record"]
+        self.assertEqual(ticket["task_id"], task["id"])
+        self.assertEqual(len(ticket["jobs"]), 1)
+        self.assertEqual(ticket["jobs"][0]["title"], task["title"])
+        self.assertEqual(ticket["jobs"][0]["criteria"], task["criteria"])
+        workers = self.call_ok("worker.list")["items"]
+        self.assertEqual([item["record"]["id"] for item in workers], [ticket["worker_id"]])
+
     def test_current_work_model_and_write_operations_end_to_end(self):
         # Worker CRUD
         w1 = self.call_ok("worker.create", {"record": {"name": "E2E Worker"}})

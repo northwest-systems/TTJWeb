@@ -37,6 +37,7 @@ EDIT = {
     "project.update",
     "project.delete",
     "task.create",
+    "task.create_one_shot",
     "task.update",
     "task.delete",
     "task.purge",
