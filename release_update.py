@@ -13,6 +13,8 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+import autostart
+
 
 ORG = "northwest-systems"
 CORE_BINARY = "ttjcore.exe" if os.name == "nt" else "ttjcore"
@@ -150,18 +152,79 @@ def serve(root, argv):
         raise ValueError("先に ttjweb update で公開リリースをインストールしてください。")
     web = selected / "web"
     executable = web / CORE_BINARY
-    command = [sys.executable, str(web / "server.py"), "--core", str(executable)]
-    if args.home:
-        command += ["--home", args.home]
+    command = server_command(web, executable, args.home, rest)
     if "-h" not in rest and "--help" not in rest:
         subprocess.run(core_command(executable, args.home, "ensure"), check=True, stdout=subprocess.DEVNULL)
-    os.execv(sys.executable, [*command, *rest])
+    os.execv(sys.executable, command)
+
+
+def server_command(web, executable, home, options):
+    command = [sys.executable, str(web / "server.py"), "--core", str(executable)]
+    if home:
+        command += ["--home", home]
+    return [*command, *options]
+
+
+def autostart_command(root, argv, launcher):
+    parser = argparse.ArgumentParser(
+        prog="ttjweb autostart", description="Windows または macOS のログイン時に TTJWeb を起動する",
+    )
+    actions = parser.add_subparsers(dest="action", required=True)
+    register = actions.add_parser("register", help="自動起動を登録または更新する")
+    register.add_argument("--home", help="起動する TTJCore プロファイル")
+    register.add_argument("--core", help="TTJCore 実行ファイル。未指定ならインストール済みの組か PATH を使う")
+    register.add_argument("--port", type=int, help="TTJWeb の HTTP ポート")
+    actions.add_parser("unregister", help="自動起動の登録を解除する")
+    args = parser.parse_args(argv)
+
+    if args.action == "unregister":
+        autostart.configure("unregister")
+        print("TTJWeb の自動起動登録を解除しました。")
+        return 0
+    if sys.platform not in {"win32", "darwin"}:
+        raise ValueError("TTJWeb の自動起動設定は Windows と macOS に対応しています。")
+    if args.port is not None and not 1 <= args.port <= 65535:
+        parser.error("--port は 1 から 65535 の範囲で指定してください。")
+
+    command = [sys.executable, str(launcher.resolve()), "_launch-autostart", str(root)]
+    home = args.home or os.environ.get("TTJCORE_HOME")
+    if home:
+        command += ["--home", str(Path(home).expanduser().resolve())]
+    if args.core or installed_release(root) is None:
+        core = shutil.which(os.path.expanduser(args.core or "ttjcore"))
+        if not core:
+            raise ValueError("TTJCore が見つかりません。ttjweb update か --core を使ってください。")
+        command += ["--core", str(Path(core).resolve())]
+    if args.port is not None:
+        command += ["--port", str(args.port)]
+    autostart.configure("register", command)
+    print("TTJWeb の自動起動を登録しました。次回のログイン時に起動します。")
+    return 0
+
+
+def launch_autostart(argv, launcher):
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("root", type=Path)
+    parser.add_argument("--home")
+    parser.add_argument("--core", type=Path)
+    parser.add_argument("--port")
+    args = parser.parse_args(argv)
+    selected = installed_release(args.root)
+    web = selected / "web" if selected else launcher.resolve().parent
+    executable = args.core or web / CORE_BINARY
+    subprocess.run(core_command(executable, args.home, "ensure"), check=True, stdout=subprocess.DEVNULL)
+    options = ["--port", args.port] if args.port else []
+    return subprocess.run(server_command(web, executable, args.home, options)).returncode
 
 
 def main(argv, launcher):
     mode = argv[0] if argv else None
     try:
+        if mode == "_launch-autostart":
+            return launch_autostart(argv[1:], launcher)
         root = installation()
+        if mode == "autostart":
+            return autostart_command(root, argv[1:], launcher)
         selected = installed_release(root)
         if selected:
             active = selected / "web" / "ttjweb"

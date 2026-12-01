@@ -99,6 +99,19 @@ ttjweb serve --home ~/sample/path/sample.profile
 
 `--home` を省略すると TTJCore の既定プロファイルを選びます。更新時にその DB が TTJ 1.1.0 形式なら、保存済みの履歴や表示設定を引き継いで 1.2.0 へ移行します。対象の Core が起動中なら更新後の Core を起動します。TTJWeb サーバーの起動には `ttjweb serve` を使うと、インストールした組を利用できます。起動中のサーバーには次回起動から適用されます。
 
+## ログイン時に自動起動する
+
+Windows と macOS では、次のコマンドで現在のユーザーのログイン時に TTJWeb と TTJCore を起動できます。登録済みの設定は `register` を再実行すると更新できます。
+
+```sh
+python ttjweb autostart register --home ~/sample/path/sample.profile
+python ttjweb autostart unregister
+```
+
+macOS では `python` の代わりに `python3` を使います。
+
+`--home` を省略すると、登録時の `TTJCORE_HOME` または TTJCore の既定プロファイルを使います。公開リリースを `ttjweb update` でインストールしていない場合は、対応する TTJCore を PATH に置くか、`--core` で実行ファイルを指定してください。ポートは `--port` で指定でき、既定ではログイン後に `http://127.0.0.1:8765/` を開きます。
+
 ## 作業の流れ
 
 1. Project を作成し、Task の題名と完了条件を登録する。
