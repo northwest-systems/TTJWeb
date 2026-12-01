@@ -153,48 +153,11 @@ tailscale serve --bg --https=8878 http://127.0.0.1:8878
 
 3. スマホのブラウザから `https://sample-host.tail0000.ts.net:8878/` を開きます。ツリー画面は 1 本指パン・2 本指ピンチズームおよび上部ズームボタンに対応しています。
 
-## Orca 右サイドバー常駐プラグイン（ON / OFF 切替・サーバー管理・スマホ QR）
-
-リポジトリ内の `orca-plugin/` に、Orca の右サイドバーへ TTJWeb を常駐表示できるプラグイン（ID: `ttjweb-sidebar`, v0.2.0）を同梱しています。
-
-### 主な機能
-- **ON / OFF 切り替え**: サイドバー上部のトグルスイッチ、ステータスバーの `TTJ: ON` / `TTJ: OFF`、コマンドパレット（`TTJWeb: 右サイドバー常駐を ON / OFF 切り替え`）、または Orca の Settings → Plugins → TTJWeb から切り替えられます。OFF 時は自動更新とバックエンド通信を完全に停止します（起動中のサーバー自体は停止しないため、スマホからの閲覧は継続できます）。
-- **ボタンでサーバー起動 / 停止・起動設定**: 上部バーの電源アイコンからサーバー管理カードを開き、コマンドを打たずに `起動` / `停止` / `再起動` が行えます。起動中の `server.py` の設定を自動記憶するため、停止後の再起動もワンクリックで完結し、折りたたみ式の「起動設定」フォームから `serverWorkdir` / `corePath` / `homePath` / `wslDistro` / `mobileUrl` 等をその場で編集・保存できます。コマンドパレット（`TTJWeb: サーバーを起動` / `TTJWeb: サーバーを停止`）にも対応しています。
-- **スマホ接続リンク・オフライン QR コード・Tailscale 公開トグル**: 上部バーのスマホアイコンからスマホ接続カードを開き、自動検出（または設定済み）のスマホ用 URL の表示、「ブラウザで開く」「URL コピー」、外部通信なしのオフライン QR コード SVG、および対象ポートのみの Tailscale Serve 公開 ON / OFF トグル（コマンドパレット `TTJWeb: Tailscale スマホ公開を ON / OFF 切り替え` 対応）を操作できます。
-- **2 つのバックエンド方式**:
-  - `TTJWeb サーバー (HTTP)`（既定）: 稼働中の TTJWeb サーバー（例: `http://127.0.0.1:8878`）へ Node Worker 経由で接続します（`--auth-token` 設定時はプラグイン設定の `authToken` を利用）。
-  - `ttjcore 直接実行`: Node Worker から `ttjcore`（Windows では任意の WSL ディストリ経由も可。例: `sample-wsl-distro`）を直接呼び出します。
-- **オフライン完結パネル**: パネル内アセットと QR コードエンコーダー（`panel/qrcode.mjs`）はすべて `orca-plugin/panel/` に同梱されており、HTML フレームから外部ネットワーク通信を行いません。
-
-### 検証・開発ロード手順
-
-`static/` を変更した後は、同梱アセットを同期してください:
-
-~~~powershell
-uv run --managed-python --python '>=3.10' --script scripts/sync_orca_plugin.py
-~~~
-
-プラグインの検証とテスト:
-
-~~~powershell
-orca plugin validate ./orca-plugin --json
-orca plugin test ./orca-plugin --json
-orca plugin check ./orca-plugin --json
-orca plugin inspect ./orca-plugin --json
-~~~
-
-Orca へ開発ロードする場合（初回は権限確認の承認プロンプト／`--approve` が必要です）:
-
-~~~powershell
-orca plugin dev load ./orca-plugin --json
-~~~
-
 ## テスト
 
 ~~~sh
 uv run --managed-python --python '>=3.10' python -m unittest discover -s tests
 node --test tests/test_views.mjs
-orca plugin test ./orca-plugin --json
 ~~~
 
 TTJCoreの仕様とCLI操作は[TTJCore](https://github.com/northwest-systems/TTJCore)を参照してください。
