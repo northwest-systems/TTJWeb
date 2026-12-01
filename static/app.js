@@ -813,7 +813,7 @@ async function fetchMeta() {
 async function api(method, params = {}, signal) {
   if (leavingProfile) throw new DOMException("接続先を切り替えています。", "AbortError");
   if (!method.endsWith(".list") && !method.endsWith(".get") && !method.endsWith(".snapshot") && method !== "events.wait") {
-    params = { ...params, operation: crypto.randomUUID() };
+    params = { ...params, operation: params.operation ?? crypto.randomUUID() };
   }
   const response = await fetch(profileUrl("/api/call"), {
     method: "POST",
@@ -3726,10 +3726,16 @@ function openDeleteCustomIconDialog(key) {
 /* --- Task CRUD --- */
 function openNewTaskDialog() {
   const timeZone = state.timeZone;
+  const oneShotOperation = crypto.randomUUID();
+  const workerOptions = state.workers.map(worker => ({ value: worker.record.id, label: worker.record.name }));
+  workerOptions.push({ value: "__new__", label: "新しい Worker を作成" });
   openDialog("Taskを追加", [
     { name: "title", required: true, label: "題名", placeholder: "作業を識別する題名" },
     { name: "criteria", required: true, label: "完了条件（1行に1つ）", type: "textarea" },
     { name: "deadline", label: `期限（任意・${TIME_ZONES[timeZone]}）`, type: "datetime-local", required: false },
+    { name: "one_shot", label: "OneShot（Job 1件）", type: "checkbox" },
+    { name: "one_shot_worker", label: "担当 Worker", type: "select", options: workerOptions },
+    { name: "one_shot_worker_name", label: "新しい Worker の名前" },
   ], async values => {
     const title = requireText(values.title, "題名");
     const criteria = requireLines(values.criteria, "完了条件");
@@ -3737,13 +3743,36 @@ function openNewTaskDialog() {
     const deadline = parseDeadlineInput(values.deadline, timeZone);
     if (deadline) record.deadline = deadline;
     const params = { parent: state.projectId, record };
-    const task = await api("task.create", params);
+    const created = values.one_shot
+      ? await api("task.create_one_shot", {
+          ...params,
+          operation: oneShotOperation,
+          ...(values.one_shot_worker === "__new__"
+            ? { worker_name: requireText(values.one_shot_worker_name, "新しい Worker の名前") }
+            : { worker_id: values.one_shot_worker }),
+        })
+      : { task: await api("task.create", params) };
     clearError();
-    state.taskId = task.record.id;
-    state.ticketId = null;
+    state.taskId = created.task.record.id;
+    state.ticketId = created.ticket?.record.id ?? null;
+    if (values.one_shot_worker === "__new__") await loadPeople();
     await refresh(generation, "push");
-    showToast("Taskを追加しました");
-  }, "追加");
+    showToast(values.one_shot ? "OneShotを追加しました" : "Taskを追加しました");
+  }, "追加", fields => {
+    const oneShot = fields.querySelector('[name="one_shot"]');
+    const worker = fields.querySelector('[name="one_shot_worker"]');
+    const workerName = fields.querySelector('[name="one_shot_worker_name"]');
+    function syncWorkerFields() {
+      const newWorker = oneShot.checked && worker.value === "__new__";
+      worker.disabled = !oneShot.checked;
+      worker.closest("label").hidden = worker.disabled;
+      workerName.disabled = !newWorker;
+      workerName.required = newWorker;
+      workerName.closest("label").hidden = workerName.disabled;
+    }
+    oneShot.onchange = worker.onchange = syncWorkerFields;
+    syncWorkerFields();
+  });
 }
 
 function openEditTaskDialog(task) {

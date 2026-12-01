@@ -112,6 +112,8 @@ uv run --managed-python --script ttjweb autostart unregister
 
 ## 作業の流れ
 
+Job 1件で終わる作業は「Taskを追加」で「OneShot（Job 1件）」を選びます。題名・完了条件と担当 Worker を入力すると、通常の Task・Ticket・Job が1件ずつ作成されます。Task と Job は同じ題名と完了条件を使います。
+
 1. Project を作成し、Task の題名と完了条件を登録する。
 2. 担当 Worker を選ぶ。必要なら Worker を登録する。
 3. Ticket と各 Job の題名を入力し、Ticket に担当 Worker と Job 列を登録する。担当と Job 計画は確定後に変更できない。
