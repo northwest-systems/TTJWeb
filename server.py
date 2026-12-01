@@ -1,4 +1,9 @@
-"""Local browser UI for TTJCore. Run with Python 3.10 or newer."""
+# /// script
+# requires-python = ">=3.10"
+# dependencies = []
+# ///
+
+"""Local browser UI for TTJCore."""
 import argparse
 import hashlib
 import hmac

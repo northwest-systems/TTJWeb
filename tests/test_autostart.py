@@ -12,6 +12,21 @@ import release_update
 
 
 class AutostartTests(unittest.TestCase):
+    def test_daemon_executable_is_outside_the_script_environment(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            managed = root / "managed Python"
+            managed.mkdir()
+            console = managed / "python.exe"
+            windowless = managed / "pythonw.exe"
+            windowless.touch()
+            with (
+                patch.object(sys, "platform", "win32"),
+                patch.object(sys, "executable", str(root / "cached environment" / "python.exe")),
+                patch.object(sys, "_base_executable", str(console), create=True),
+            ):
+                self.assertEqual(autostart.daemon_interpreter(), str(windowless))
+
     def test_register_records_absolute_paths_and_port(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve()

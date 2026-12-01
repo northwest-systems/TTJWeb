@@ -44,7 +44,8 @@ Register-ScheduledTask -TaskName $name -TaskPath '\' -Action $action -Trigger $t
 
 
 def daemon_interpreter():
-    interpreter = Path(sys.executable)
+    # A uv script environment is cached and can be removed after registration.
+    interpreter = Path(getattr(sys, "_base_executable", sys.executable)).resolve()
     if sys.platform == "win32":
         interpreter = interpreter.with_name("pythonw.exe")
         if not interpreter.is_file():
