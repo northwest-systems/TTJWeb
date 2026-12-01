@@ -4318,20 +4318,12 @@ function openTicketHandoffDialog(ticket, task) {
     { name: "new_handoff", label: "新しい申し送り", type: "textarea" },
   ], async values => {
     const next = [];
+    const removed = [];
     for (const entry of entries) {
+      if (entry.removed) removed.push(entry.handoff);
+      if (!entry.owned || entry.removed) continue;
       const handoff = { ...entry.handoff };
-      if (entry.removed) {
-        if (entry.owned) {
-          delete handoff.current_ticket_id;
-          delete handoff.current_job_id;
-        }
-        if (entry.addressed) {
-          delete handoff.target_ticket_id;
-          delete handoff.received_by_ticket_id;
-        }
-        if (!handoff.current_ticket_id && !handoff.current_job_id
-          && !handoff.target_ticket_id && !handoff.received_by_ticket_id) continue;
-      } else if (entry.input && entry.input.value !== (handoff.context || "")) {
+      if (entry.input && entry.input.value !== (handoff.context || "")) {
         const context = entry.input.value.trim();
         if (context) handoff.context = context;
         else delete handoff.context;
@@ -4341,8 +4333,9 @@ function openTicketHandoffDialog(ticket, task) {
     const context = values.new_handoff.trim();
     if (context) next.push({ current_ticket_id: ticketId, context });
     const patch = { handoffs: next };
-    if (task.record.handoff) patch.handoff = null;
-    await perform("task.update", { id: task.record.id, revision: task.revision, patch });
+    await perform("task.update", {
+      id: task.record.id, revision: task.revision, ticket_id: ticketId, patch, removed_handoffs: removed,
+    });
     showToast("申し送りを更新しました");
   }, "保存", fields => {
     const list = node("div", "modal-row-list");

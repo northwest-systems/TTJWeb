@@ -18,7 +18,6 @@ from server import CoreClient, make_handler
 def isolated_core_env():
     env = os.environ.copy()
     env.pop("TTJCORE_DATABASE_URL", None)
-    env["TTJCORE_MANAGEMENT_ACTORS"] = json.dumps(["ttjweb"])
     return env
 
 
@@ -236,7 +235,7 @@ class RealCoreE2ETests(unittest.TestCase):
         self.call_ok("ticket.update", {"id": tkt_id, "revision": ticket_row["revision"],
                                         "patch": {"knowledges": [adopted["record"]["id"]]}})
         task_row = tsnap["task"]
-        self.call_ok("task.update", {"id": tsk_id, "revision": task_row["revision"],
+        self.call_ok("task.update", {"id": tsk_id, "revision": task_row["revision"], "ticket_id": tkt_id,
                                       "patch": {"handoffs": [{"current_job_id": second_id, "context": "Job 2 の申し送り"}]}})
         self.assertEqual(self.call_ok("ticket.snapshot", {"id": first_id})["context"], [context_content])
         self.assertEqual(self.call_ok("ticket.snapshot", {"id": second_id})["context"], [context_content, "Job 2 の申し送り"])
