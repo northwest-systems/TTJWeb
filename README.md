@@ -15,7 +15,7 @@ URLで4つの表示形式を切り替えられます。ブラウザの戻る・�
 
 ## 必要なもの
 
-- Python 3.10以降。標準ライブラリだけを使い、pipで追加するpackageはありません。
+- [uv](https://docs.astral.sh/uv/getting-started/installation/)。TTJWeb の起動に必要な Python 3.10 以降を管理し、初回に必要なら取得します。TTJWeb は標準ライブラリを使います。
 - TTJ 1.2.0 に対応する TTJCore。Ticket と Job の詳細では、対象の作業文脈を表示します。
 - 同じPCのブラウザ。HTML・CSS・JavaScript（ESM）はbuildなしで配信します。
 
@@ -28,7 +28,7 @@ PowerShell 7：
 ~~~powershell
 $env:TTJCORE_MANAGEMENT_ACTORS = '["ttjweb"]'
 ttjcore --home ~/sample/path/sample.profile ensure
-python server.py --home ~/sample/path/sample.profile
+uv run --managed-python --script server.py --home ~/sample/path/sample.profile
 ~~~
 
 Bash：
@@ -36,12 +36,12 @@ Bash：
 ~~~bash
 export TTJCORE_MANAGEMENT_ACTORS='["ttjweb"]'
 ttjcore --home ~/sample/path/sample.profile ensure
-python3 server.py --home ~/sample/path/sample.profile
+uv run --managed-python --script server.py --home ~/sample/path/sample.profile
 ~~~
 
 表示されたhttp://127.0.0.1:8765を開きます。CoreがPATHにない場合は--coreに実行ファイルのパス（例: `~/sample/path/ttjcore`）、ポートを変える場合は--portを指定します。--port 0は空きポートを使います。--actorで管理主体を変える場合はCoreにも同じ主体の許可が必要です。
 
-複数の起動済み Core を同じ TTJWeb で参照するには、サーバー側の JSON ファイルを `python server.py --profiles profiles.json` で指定し、画面の「設定」から Core プロファイルを選びます。配列の先頭が既定の接続先です。`command` には実行ファイルと起動引数を配列で指定します。`home` を省略すると Core 側の既定プロファイルを使い、`actor` を省略すると `ttjweb` を使います。TTJ/1.0.0 と TTJ/1.1.0 の接続先は閲覧専用です。
+複数の起動済み Core を同じ TTJWeb で参照するには、サーバー側の JSON ファイルを `uv run --managed-python --script server.py --profiles profiles.json` で指定し、画面の「設定」から Core プロファイルを選びます。配列の先頭が既定の接続先です。`command` には実行ファイルと起動引数を配列で指定します。`home` を省略すると Core 側の既定プロファイルを使い、`actor` を省略すると `ttjweb` を使います。TTJ/1.0.0 と TTJ/1.1.0 の接続先は閲覧専用です。
 
 ```json
 [
@@ -55,7 +55,7 @@ python3 server.py --home ~/sample/path/sample.profile
 Carbonyl が利用できる Linux または WSL の端末で、起動済みの TTJWeb を開けます。サーバーが表示したループバック URL を指定します。
 
 ~~~bash
-python3 server.py terminal 'http://127.0.0.1:8765/'
+uv run --managed-python --script server.py terminal 'http://127.0.0.1:8765/'
 ~~~
 
 Carbonyl が PATH にない場合や別の対応ブラウザを使う場合は、`--browser` で URL を引数として受け取る実行ファイルを指定します。Windows の TTJWeb を WSL から開く場合は、WSL 側から到達できるループバック URL を渡します。
@@ -63,7 +63,7 @@ Carbonyl が PATH にない場合や別の対応ブラウザを使う場合は�
 Orca の端末などで Carbonyl の日本語入力や Tab 操作がうまく通らない場合は、Linux または WSL で `--input-assist` を付けます。
 
 ~~~bash
-python3 server.py terminal --input-assist 'http://127.0.0.1:8765/'
+uv run --managed-python --script server.py terminal --input-assist 'http://127.0.0.1:8765/'
 ~~~
 
 端末で確定した UTF-8 文字列と Tab、Shift+Tab、Enter、Esc、矢印などを Chromium に渡します。マウスは Carbonyl が処理します。Ctrl+C で端末ブラウザを終了できます。
@@ -71,7 +71,7 @@ python3 server.py terminal --input-assist 'http://127.0.0.1:8765/'
 Orca などの Kitty 画像対応端末では、`--pixels` でページをピクセル画像として表示できます。日本語や細い罫線を読みやすくし、入力補助も有効になります。
 
 ~~~bash
-python3 server.py terminal --pixels 'http://127.0.0.1:8765/'
+uv run --managed-python --script server.py terminal --pixels 'http://127.0.0.1:8765/'
 ~~~
 
 ### `ttjweb` コマンドで開く
@@ -93,11 +93,24 @@ Linux・WSL シェルや端末マルチプレクサーのペインでも同じ�
 `ttjweb update` は最新の公開 TTJWeb リリースと、そこに指定された互換 TTJCore リリースを組にしてインストールします。Git はリリースタグの取得に、Rust の Cargo は TTJCore のビルドに使います。
 
 ~~~bash
-ttjweb update --home ~/sample/path/sample.profile
-ttjweb serve --home ~/sample/path/sample.profile
+uv run --managed-python --script ttjweb update --home ~/sample/path/sample.profile
+uv run --managed-python --script ttjweb serve --home ~/sample/path/sample.profile
 ~~~
 
 `--home` を省略すると TTJCore の既定プロファイルを選びます。更新時にその DB が TTJ 1.1.0 形式なら、保存済みの履歴や表示設定を引き継いで 1.2.0 へ移行します。対象の Core が起動中なら更新後の Core を起動します。TTJWeb サーバーの起動には `ttjweb serve` を使うと、インストールした組を利用できます。起動中のサーバーには次回起動から適用されます。
+
+## ログイン時に自動起動する
+
+Windows と macOS では、次のコマンドで現在のユーザーのログイン時に TTJWeb と TTJCore をバックグラウンドで起動できます。登録済みの設定は `register` を再実行すると更新できます。解除すると、自動起動で動いている TTJWeb も停止します。
+
+```sh
+uv run --managed-python --script ttjweb autostart register --home ~/sample/path/sample.profile
+uv run --managed-python --script ttjweb autostart unregister
+```
+
+ログイン時には、登録時に uv が選んだ管理対象の Python で TTJWeb を起動します。その Python を削除した場合は、再登録してください。
+
+`--home` を省略すると、登録時の `TTJCORE_HOME` または TTJCore の既定プロファイルを使います。公開リリースを `ttjweb update` でインストールしていない場合は、対応する TTJCore を PATH に置くか、`--core` で実行ファイルを指定してください。ポートは `--port` で指定でき、既定ではログイン後に `http://127.0.0.1:8765/` を開きます。
 
 ## 作業の流れ
 
@@ -124,7 +137,7 @@ Core への操作は `ttjcore rpc` で中継します。DB には直接接続せ
 1. 許可ホストを明示指定して TTJWeb を起動する（デフォルト動作は従来どおり `127.0.0.1` 限定のまま維持されます）:
 
 ~~~powershell
-python server.py --home ~/sample/path/sample.profile --port 8878 --allow-host sample-host.tail0000.ts.net:8878
+uv run --managed-python --script server.py --home ~/sample/path/sample.profile --port 8878 --allow-host sample-host.tail0000.ts.net:8878
 ~~~
 
    - `--allow-host` は複数回指定・カンマ区切り・環境変数 `TTJWEB_ALLOW_HOSTS` に対応します。許可ホストに対しては `https://<Host>`（および `http://<Host>`）の同一オリジン操作のみ受け付け、他オリジンからの CSRF は引き続き `403` で拒否します。
@@ -143,7 +156,7 @@ tailscale serve --bg --https=8878 http://127.0.0.1:8878
 ## テスト
 
 ~~~sh
-python -m unittest discover -s tests
+uv run --managed-python --python '>=3.10' python -m unittest discover -s tests
 node --test tests/test_views.mjs
 ~~~
 
