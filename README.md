@@ -101,7 +101,7 @@ ttjweb serve --home ~/sample/path/sample.profile
 
 ## ログイン時に自動起動する
 
-Windows と macOS では、次のコマンドで現在のユーザーのログイン時に TTJWeb と TTJCore を起動できます。登録済みの設定は `register` を再実行すると更新できます。
+Windows と macOS では、次のコマンドで現在のユーザーのログイン時に TTJWeb と TTJCore をバックグラウンドで起動できます。登録済みの設定は `register` を再実行すると更新できます。解除すると、自動起動で動いている TTJWeb も停止します。
 
 ```sh
 python ttjweb autostart register --home ~/sample/path/sample.profile

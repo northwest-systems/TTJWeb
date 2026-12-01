@@ -318,7 +318,11 @@ class CoreClient:
         command += ["rpc"]
         request = {"jsonrpc": "2.0", "protocol": self.protocol, "id": "web", "method": method, "params": params}
         try:
-            result = subprocess.run(command, input=json.dumps(request, ensure_ascii=False) + "\n", capture_output=True, text=True, encoding="utf-8", timeout=35)
+            result = subprocess.run(
+                command, input=json.dumps(request, ensure_ascii=False) + "\n",
+                capture_output=True, text=True, encoding="utf-8", timeout=35,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
         except (OSError, subprocess.TimeoutExpired) as error:
             raise CoreError("TTJCoreへ接続できません。指定profileのCoreを起動してください。") from error
         try:

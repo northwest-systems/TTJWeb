@@ -20,7 +20,17 @@ $options = [Console]::In.ReadToEnd() | ConvertFrom-Json
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $name = "TTJWeb-$($identity.User.Value)"
 if ($options.action -eq 'unregister') {
-    if (Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction SilentlyContinue) {
+    $task = Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction SilentlyContinue
+    if ($task) {
+        if ($task.State -eq 'Running') {
+            Stop-ScheduledTask -TaskName $name -TaskPath '\'
+            for ($attempt = 0; $attempt -lt 20; $attempt++) {
+                $task = Get-ScheduledTask -TaskName $name -TaskPath '\'
+                if ($task.State -ne 'Running') { break }
+                Start-Sleep -Milliseconds 250
+            }
+            if ($task.State -eq 'Running') { throw 'TTJWeb is still running.' }
+        }
         Unregister-ScheduledTask -TaskName $name -TaskPath '\' -Confirm:$false
     }
     exit
@@ -31,6 +41,15 @@ $principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType Intera
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 Register-ScheduledTask -TaskName $name -TaskPath '\' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 """
+
+
+def daemon_interpreter():
+    interpreter = Path(sys.executable)
+    if sys.platform == "win32":
+        interpreter = interpreter.with_name("pythonw.exe")
+        if not interpreter.is_file():
+            raise ValueError("バックグラウンド起動に必要な pythonw.exe が見つかりません。")
+    return str(interpreter)
 
 
 def configure(action, command=None):

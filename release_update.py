@@ -4,11 +4,12 @@ import argparse
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -186,7 +187,7 @@ def autostart_command(root, argv, launcher):
     if args.port is not None and not 1 <= args.port <= 65535:
         parser.error("--port は 1 から 65535 の範囲で指定してください。")
 
-    command = [sys.executable, str(launcher.resolve()), "_launch-autostart", str(root)]
+    command = [autostart.daemon_interpreter(), str(launcher.resolve()), "_launch-autostart", str(root)]
     home = args.home or os.environ.get("TTJCORE_HOME")
     if home:
         command += ["--home", str(Path(home).expanduser().resolve())]
@@ -212,9 +213,28 @@ def launch_autostart(argv, launcher):
     selected = installed_release(args.root)
     web = selected / "web" if selected else launcher.resolve().parent
     executable = args.core or web / CORE_BINARY
-    subprocess.run(core_command(executable, args.home, "ensure"), check=True, stdout=subprocess.DEVNULL)
+    creation_flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    subprocess.run(
+        core_command(executable, args.home, "ensure"),
+        check=True, stdout=subprocess.DEVNULL, creationflags=creation_flags,
+    )
     options = ["--port", args.port] if args.port else []
-    return subprocess.run(server_command(web, executable, args.home, options)).returncode
+    # The OS must own the serving process so stopping the task stops the server.
+    _, script, *server_args = server_command(web, executable, args.home, options)
+    launcher_args = sys.argv
+    sys.argv = [script, *server_args]
+    sys.path.insert(0, str(web))
+    try:
+        with (
+            open(os.devnull, "w", encoding="utf-8") as sink,
+            redirect_stdout(sys.stdout if sys.stdout is not None else sink),
+            redirect_stderr(sys.stderr if sys.stderr is not None else sink),
+        ):
+            runpy.run_path(script, run_name="__main__")
+    finally:
+        sys.path.pop(0)
+        sys.argv = launcher_args
+    return 0
 
 
 def main(argv, launcher):

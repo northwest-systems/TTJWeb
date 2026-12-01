@@ -21,6 +21,7 @@ class AutostartTests(unittest.TestCase):
             with (
                 patch.object(sys, "platform", "win32"),
                 patch("release_update.shutil.which", return_value=str(core)),
+                patch("autostart.daemon_interpreter", return_value=str(root / "pythonw.exe")),
                 patch("autostart.configure") as configure,
             ):
                 code = release_update.autostart_command(
@@ -28,7 +29,7 @@ class AutostartTests(unittest.TestCase):
                 )
             self.assertEqual(code, 0)
             configure.assert_called_once_with("register", [
-                sys.executable, str(launcher), "_launch-autostart", str(root),
+                str(root / "pythonw.exe"), str(launcher), "_launch-autostart", str(root),
                 "--home", str(home), "--core", str(core), "--port", "9001",
             ])
 
@@ -69,17 +70,26 @@ class AutostartTests(unittest.TestCase):
                 )
                 self.assertFalse(installed.exists())
 
-    def test_launch_uses_current_release_and_keeps_server_process_waitable(self):
+    def test_launch_uses_current_release_and_runs_server_in_the_managed_process(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "current").write_text("release-next\n", encoding="utf-8")
             web = root / "releases" / "release-next" / "web"
             result = subprocess.CompletedProcess([], 0)
-            with patch("release_update.subprocess.run", return_value=result) as run:
+            core = str(web / release_update.CORE_BINARY)
+            script = str(web / "server.py")
+
+            def run_server(path, *, run_name):
+                self.assertEqual((path, run_name), (script, "__main__"))
+                self.assertEqual(sys.path[0], str(web))
+                self.assertEqual(sys.argv, [script, "--core", core, "--port", "9001"])
+
+            with (
+                patch("release_update.subprocess.run", return_value=result) as run,
+                patch("release_update.runpy.run_path", side_effect=run_server) as serve,
+            ):
                 code = release_update.launch_autostart([str(root), "--port", "9001"], root / "ttjweb")
             self.assertEqual(code, 0)
-            core = str(web / release_update.CORE_BINARY)
-            self.assertEqual(run.call_args_list[0].args[0], [core, "ensure"])
-            self.assertEqual(run.call_args_list[1].args[0], [
-                sys.executable, str(web / "server.py"), "--core", core, "--port", "9001",
-            ])
+            flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+            run.assert_called_once_with([core, "ensure"], check=True, stdout=subprocess.DEVNULL, creationflags=flags)
+            serve.assert_called_once()
