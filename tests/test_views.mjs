@@ -65,23 +65,23 @@ const richSnapshot = {
       task: row("tsk-a", "設計と基盤構築", { criteria: ["API設計完了", "テスト通過"], status: "doing" }),
       tickets: [
         {
-          ticket: row("tkt-a1", "要件整理", { status: "completed", worker_id: "wkr-1" }),
+          ticket: row("tkt-a1", "要件整理", { status: "completed", worker: "wkr-1" }),
           jobs: [row("job-a1", "調査", { status: "completed" }, { icon: "search" })],
         },
         {
-          ticket: row("tkt-a2", "スキーマ設計", { status: "completed", worker_id: "wkr-2" }),
+          ticket: row("tkt-a2", "スキーマ設計", { status: "completed", worker: "wkr-2" }),
           jobs: [row("job-a2", "定義", { status: "completed" }, { icon: "book" })],
         },
         {
-          ticket: row("tkt-a3", "API実装（tkt-a2依存）", { status: "doing", worker_id: "wkr-1", depends: ["tkt-a2"] }),
+          ticket: row("tkt-a3", "API実装（tkt-a2依存）", { status: "doing", worker: "wkr-1", depends: ["tkt-a2"] }),
           jobs: [row("job-a3", "実装", { status: "doing", runs: [{ id: "run-a3", active: true, progress: { percent: 65, message: "エンドポイント実装中" } }] }, { icon: "edit" })],
         },
         {
-          ticket: row("tkt-a4", "UI統合（tkt-a1依存）", { status: "waiting", worker_id: "wkr-2", depends: ["tkt-a1"] }),
+          ticket: row("tkt-a4", "UI統合（tkt-a1依存）", { status: "waiting", worker: "wkr-2", depends: ["tkt-a1"] }),
           jobs: [row("job-a4", "接続", { status: "waiting" }, { icon: "github" })],
         },
         {
-          ticket: row("tkt-a5", "結合確認（a3・a4合流）", { status: "todo", worker_id: "wkr-1", depends: ["tkt-a3", "tkt-a4"] }),
+          ticket: row("tkt-a5", "結合確認（a3・a4合流）", { status: "todo", worker: "wkr-1", depends: ["tkt-a3", "tkt-a4"] }),
           jobs: [row("job-a5", "E2E確認", { status: "todo" }, { icon: "test" })],
         },
       ],
@@ -90,15 +90,15 @@ const richSnapshot = {
       task: row("tsk-b", "リリース準備", { criteria: ["チェック完了"], status: "paused" }),
       tickets: [
         {
-          ticket: row("tkt-b1", "性能計測", { status: "paused", worker_id: "wkr-2", depends: ["tkt-a1"] }),
+          ticket: row("tkt-b1", "性能計測", { status: "paused", worker: "wkr-2", depends: ["tkt-a1"] }),
           jobs: [row("job-b1", "計測", { status: "paused" }, { icon: "execute" })],
         },
         {
-          ticket: row("tkt-b2", "セキュリティ確認", { status: "blocked", worker_id: "wkr-1", depends: ["tkt-a3"] }),
+          ticket: row("tkt-b2", "セキュリティ確認", { status: "blocked", worker: "wkr-1", depends: ["tkt-a3"] }),
           jobs: [row("job-b2", "監査", { status: "blocked" }, { icon: "review" })],
         },
         {
-          ticket: row("tkt-b3", "旧案の破棄", { status: "canceled", worker_id: "wkr-2" }),
+          ticket: row("tkt-b3", "旧案の破棄", { status: "canceled", worker: "wkr-2" }),
           jobs: [row("job-b3", "片付け", { status: "canceled" })],
         },
       ],
@@ -842,20 +842,20 @@ test("filterWork filters by iconKeys including custom icon keys and combines wit
         task: row("tsk-1", "開発タスク", { status: "doing" }),
         tickets: [
           {
-            ticket: row("tkt-1", "API調査と設計", { status: "doing", worker_id: "wkr-1" }),
+            ticket: row("tkt-1", "API調査と設計", { status: "doing", worker: "wkr-1" }),
             jobs: [
               row("job-1a", "調査", { status: "completed" }, { icon: "search" }),
               row("job-1b", "実装", { status: "doing" }, { icon: "edit" }),
             ],
           },
           {
-            ticket: row("tkt-2", "本番デプロイ", { status: "todo", worker_id: "wkr-2", depends: ["tkt-1"] }),
+            ticket: row("tkt-2", "本番デプロイ", { status: "todo", worker: "wkr-2", depends: ["tkt-1"] }),
             jobs: [
               row("job-2a", "デプロイ実行", { status: "todo" }, { icon: "custom.deploy" }),
             ],
           },
           {
-            ticket: row("tkt-3", "完了デプロイ履歴", { status: "completed", worker_id: "wkr-1" }),
+            ticket: row("tkt-3", "完了デプロイ履歴", { status: "completed", worker: "wkr-1" }),
             jobs: [
               row("job-3a", "旧デプロイ", { status: "completed" }, { icon: "custom.deploy" }),
             ],
@@ -866,7 +866,7 @@ test("filterWork filters by iconKeys including custom icon keys and combines wit
         task: row("tsk-2", "ドキュメントタスク", { status: "todo" }),
         tickets: [
           {
-            ticket: row("tkt-4", "手順書作成", { status: "todo", worker_id: "wkr-2" }),
+            ticket: row("tkt-4", "手順書作成", { status: "todo", worker: "wkr-2" }),
             jobs: [
               row("job-4a", "記述", { status: "todo" }, { icon: "book" }),
             ],

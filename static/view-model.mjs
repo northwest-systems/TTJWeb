@@ -36,7 +36,7 @@ export const STATUS_LABELS = {
 
 export const KNOWLEDGE_STATUS_LABELS = {
   active: "採用中",
-  supersed: "過去",
+  replaced: "過去",
 };
 
 export const TIME_ZONES = {
@@ -331,25 +331,40 @@ export function sanitizeCustomIconsMap(raw) {
   return result;
 }
 
+export function isCoreIconSource(src) {
+  return typeof src === "string" && (
+    /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+=*$/i.test(src)
+    || /^https:\/\/[^\s\\<>"']+$/i.test(src)
+  );
+}
+
+function validIconEntry(entry) {
+  const src = iconSourceOf(entry);
+  return isSafeIconSource(src) || (entry?.core === true && isCoreIconSource(src));
+}
+
 export function jobIcon(input, customIcons = {}) {
   const key = typeof input === "string"
     ? input
     : input?.display?.icon ?? input?.record?.display?.icon;
   if (!key || key === "id.copy") return "job";
-  const raw = Object.hasOwn(customIcons, key) ? iconSourceOf(customIcons[key]) : DEFAULT_ICONS[key];
-  return isSafeIconSource(raw) ? key : "job";
+  const entry = Object.hasOwn(customIcons, key) ? customIcons[key] : DEFAULT_ICONS[key];
+  return validIconEntry(entry) ? key : "job";
 }
 
 export function jobIconPath(input, customIcons = {}) {
   const key = input === "id.copy" ? "id.copy" : jobIcon(input, customIcons);
-  const raw = Object.hasOwn(customIcons, key) ? iconSourceOf(customIcons[key]) : DEFAULT_ICONS[key];
-  return isSafeIconSource(raw) ? raw : DEFAULT_ICONS.job;
+  const entry = Object.hasOwn(customIcons, key) ? customIcons[key] : DEFAULT_ICONS[key];
+  return validIconEntry(entry) ? iconSourceOf(entry) : DEFAULT_ICONS.job;
 }
 
 export function jobIconAsset(input, customIcons = {}) {
   const key = input === "id.copy" ? "id.copy" : jobIcon(input, customIcons);
   const src = jobIconPath(key, customIcons);
   const isDataUri = src.startsWith("data:");
+  if (customIcons[key]?.core && isCoreIconSource(src)) {
+    return { key, src, format: "image", isDataUri, renderMode: "img" };
+  }
   const isPng = SAFE_DATA_PNG_RE.test(src) || /\.png$/i.test(src);
   if (isPng) {
     return { key, src, format: "png", isDataUri, renderMode: "img" };
@@ -371,7 +386,7 @@ export function jobIconAsset(input, customIcons = {}) {
 export function allJobIconOptions(customIcons = {}) {
   const standard = JOB_ICON_OPTIONS.map(opt => ({ ...opt, isCustom: false }));
   const custom = Object.entries(customIcons || {})
-    .filter(([key, entry]) => isValidIconKey(key) && !isStandardIconKey(key) && isSafeIconSource(iconSourceOf(entry)))
+    .filter(([key, entry]) => isValidIconKey(key) && !isStandardIconKey(key) && validIconEntry(entry))
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([key, entry]) => {
       const desc = typeof entry === "object" && entry?.label ? entry.label : "";
@@ -395,7 +410,7 @@ export function projectIconKeys(snapshot, customIcons = {}) {
   };
   for (const opt of JOB_ICON_OPTIONS) push(opt.value);
   for (const key of Object.keys(customIcons || {}).sort()) {
-    if (isValidIconKey(key) && !isStandardIconKey(key) && isSafeIconSource(iconSourceOf(customIcons[key]))) {
+    if (isValidIconKey(key) && !isStandardIconKey(key) && validIconEntry(customIcons[key])) {
       push(key);
     }
   }
@@ -580,7 +595,7 @@ export function filterWork(snapshot, filters = {}, customIcons = filters?.custom
       const ticketId = ticket.record.id;
       if (!base.has(ticketId)) continue;
       if (statusSet.size && !statusSet.has(ticket.record.status)) continue;
-      if (f.workerId && ticket.record.worker_id !== f.workerId) continue;
+      if (f.workerId && ticket.record.worker !== f.workerId) continue;
       if (iconKeySet.size) {
         const iconMatch = (item.jobs ?? []).some(job => {
           const resolved = jobIcon(job, customIcons);
@@ -645,7 +660,7 @@ export function canPurgeTask(snapshot, entry) {
     for (const otherTicket of otherTask.tickets ?? []) {
       const rec = otherTicket.ticket.record;
       if ((rec.depends ?? []).some(id => taskTicketIds.has(id))) return false;
-      if ((rec.refs ?? []).some(ref => taskTicketIds.has(ref?.ticket_id))) return false;
+      if ((rec.refs ?? []).some(ref => taskTicketIds.has(ref?.ticket))) return false;
     }
   }
   return true;
@@ -829,7 +844,7 @@ const TIMELINE_ACTIONS = {
   "status.changed": "状態変更",
 };
 
-export function timelineRows(snapshot, { timeZone = "JST" } = {}) {
+export function timelineRows(snapshot, { timeZone = "JST", includeUnmappedJobs = false } = {}) {
   const work = new Map();
   const owners = new Map();
   for (const item of workRows(snapshot)) {
@@ -857,18 +872,33 @@ export function timelineRows(snapshot, { timeZone = "JST" } = {}) {
       rows.set(event, {
         targetId: event.target,
         ticketId: kind === "ticket" ? event.target : null,
-        taskId: kind === "task" ? event.target : item?.taskId || record?.task_id || record?.task,
+        taskId: kind === "task" ? event.target : item?.taskId || record?.task,
         title: recordTitle(record) || recordTitle(item?.row?.record) || event.target,
         activity: `${caption} の${TIMELINE_ACTIONS[event.event]}`,
         status: record?.status,
-        workerId: record?.worker_id || item?.row?.record?.worker_id,
+        workerId: record?.worker || item?.row?.record?.worker,
         navigable: Boolean(item),
+        canOpen: event.event !== "record.deleted",
       });
       continue;
     }
 
     const owner = owners.get(event.target);
-    if (!changed || !owner) continue;
+    if (!changed) continue;
+    if (!owner) {
+      if (includeUnmappedJobs && (kind === "job" || event.target?.startsWith("job-"))) {
+        const jobRecord = event.to?.record || event.from?.record;
+        rows.set(event, {
+          targetId: event.target,
+          jobId: event.target,
+          title: recordTitle(jobRecord) || event.target,
+          activity: "Job の状態変更",
+          status,
+          canOpen: !event.to?.deleted,
+        });
+      }
+      continue;
+    }
     const key = event.operation || Symbol();
     if (!operations.has(key)) operations.set(key, []);
     operations.get(key).push({ event, ...owner, before, status });
@@ -892,7 +922,7 @@ export function timelineRows(snapshot, { timeZone = "JST" } = {}) {
         job,
         jobTitle: recordTitle(job.record) || job.record.id,
         status,
-        workerId: ticket.row.record.worker_id,
+        workerId: ticket.row.record.worker,
         navigable: true,
       });
     }
@@ -1000,7 +1030,8 @@ export function kanbanColumns(snapshot, activeDetail = null, options = {}) {
         row: item.ticket,
         status: record.status,
         title: recordTitle(record),
-        workerId: record.worker_id,
+        workerId: record.worker,
+        block: record.block,
           jobs,
         jobsCompleted,
         jobsTotal: jobs.length,

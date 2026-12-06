@@ -13,6 +13,7 @@ import {
   isStandardIconKey,
   isValidIconKey,
   isSafeIconSource,
+  isCoreIconSource,
   sanitizeSvgMarkup,
   sanitizeCustomIconsMap,
   jobIconPath,
@@ -40,7 +41,12 @@ import {
   edgePathD,
 } from "./view-model.mjs";
 
-const CURRENT_PROTOCOL = "TTJ/1.2.0";
+import {
+  applyBoardEvents, completedPage, loadBoard, methodMissing, taskTickets, timelinePage,
+} from "./board-data.mjs";
+import { normalizeArtifacts, renderMarkdown, renderWatchRows, watchDisplay } from "./rich-content.mjs";
+
+const CURRENT_PROTOCOL = "TTJ/2.0.0";
 const $ = id => document.getElementById(id);
 const terminal = row => ["completed", "canceled"].includes(row?.record?.status);
 
@@ -153,6 +159,13 @@ let filterPopoverOpen = false;
 let generation = 0;
 let watchAbort;
 let toastTimer;
+let lightweightBoard = false;
+let eventUpdates = Promise.resolve();
+let completed = {};
+let timeline = {};
+const taskDetails = new Map();
+let dependenciesEpoch = null;
+const dependenciesAttempted = new WeakSet();
 
 const CANVAS_MIN_SCALE = 0.25;
 const CANVAS_MAX_SCALE = 2.2;
@@ -190,14 +203,18 @@ function svgIcon(url, className = "") {
   return span;
 }
 
-function statusBadge(status) {
-  const label = STATUS_LABELS[status] || KNOWLEDGE_STATUS_LABELS[status] || status || "";
-  return node("span", "status-badge " + (status || ""), label);
+const BLOCK_CATEGORIES = ["ambiguity", "defect", "dependency", "external"];
+
+function statusBadge(status, block) {
+  const badge = node("span");
+  setStatusBadge(badge, status, block);
+  return badge;
 }
 
-function setStatusBadge(el, status) {
+function setStatusBadge(el, status, block) {
   el.className = "status-badge " + (status || "");
-  el.textContent = STATUS_LABELS[status] || KNOWLEDGE_STATUS_LABELS[status] || status || "";
+  const label = STATUS_LABELS[status] || KNOWLEDGE_STATUS_LABELS[status] || status || "";
+  el.textContent = status === "blocked" && BLOCK_CATEGORIES.includes(block) ? `${label} · ${block}` : label;
 }
 
 function toastHost() {
@@ -316,6 +333,44 @@ function saveCustomIcons() {
   }
 }
 
+
+let coreIcons = null;
+
+async function loadCoreIcons(epoch) {
+  const project = state.projectId;
+  try {
+    const catalog = await api("icons.list", project ? { project } : {});
+    if (epoch !== generation) return;
+    coreIcons = new Map(catalog.custom.map(entry => [entry.key, entry]));
+    state.customIcons = Object.fromEntries(catalog.custom.filter(entry =>
+      isValidIconKey(entry.key) && !isStandardIconKey(entry.key)
+    ).map(entry => [entry.key, {
+      label: entry.label,
+      src: isCoreIconSource(entry.asset) ? entry.asset : DEFAULT_ICONS.job,
+      core: true,
+      kind: "upload",
+      sourceName: entry.asset ? "Core" : "",
+    }]));
+  } catch (error) {
+    if (!methodMissing(error)) throw error;
+    if (epoch !== generation) return;
+    coreIcons = null;
+    state.customIcons = loadCustomIcons();
+  }
+}
+
+async function coreIconAsset(src) {
+  if (/^data:image\/png;base64,/i.test(src)) return src;
+  if (/^https:\/\//i.test(src) || /^data:image\/(?:jpeg|gif|webp);base64,/i.test(src)) return src;
+  const image = new Image();
+  image.src = src;
+  await image.decode();
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 64;
+  canvas.getContext("2d").drawImage(image, 0, 0, 64, 64);
+  return canvas.toDataURL("image/png");
+}
+
 function utf8ToBase64(text) {
   const bytes = new TextEncoder().encode(text);
   let binary = "";
@@ -399,7 +454,7 @@ function createJobDot(job, { interactive = true, onClick = null, customIcons = s
   const status = job.record?.status || "todo";
   const asset = jobIconAsset(job, customIcons);
   const key = asset.key;
-  const label = `${recordTitle(job.record) || "Job"} · ${STATUS_LABELS[status] || status}`;
+  const label = [recordTitle(job.record) || "Job", STATUS_LABELS[status] || status, status === "blocked" && job.record.block].filter(Boolean).join(" · ");
   const cls = `${interactive ? "job-dot-btn" : "job-dot-static"} ${status}${key === "github" ? " icon-github" : ""}`;
   const el = node(interactive ? "button" : "span", cls);
   if (interactive) el.type = "button";
@@ -423,7 +478,7 @@ function workerName(workerId) {
 }
 
 function ticketAssignee(record) {
-  return isLegacy() ? (record.assignee || []).join(" · ") || "未割り当て" : workerName(record.worker_id);
+  return isLegacy() ? (record.assignee || []).join(" · ") || "未割り当て" : workerName(record.worker);
 }
 
 function setDetailError(error) {
@@ -812,7 +867,7 @@ async function fetchMeta() {
 
 async function api(method, params = {}, signal) {
   if (leavingProfile) throw new DOMException("接続先を切り替えています。", "AbortError");
-  if (!method.endsWith(".list") && !method.endsWith(".get") && !method.endsWith(".snapshot") && method !== "events.wait") {
+  if (!method.endsWith(".list") && !method.endsWith(".get") && !method.endsWith(".snapshot") && !["events.wait", "project.board", "ticket.brief"].includes(method)) {
     params = { ...params, operation: params.operation ?? crypto.randomUUID() };
   }
   const response = await fetch(profileUrl("/api/call"), {
@@ -828,18 +883,22 @@ async function api(method, params = {}, signal) {
   }
   const body = await response.json();
   if (leavingProfile) throw new DOMException("接続先を切り替えています。", "AbortError");
-  if (!response.ok) throw new Error(body.error || "操作に失敗しました");
+  if (!response.ok) {
+    const error = new Error(body.error || "操作に失敗しました");
+    error.code = body.code;
+    throw error;
+  }
   connected(true);
   return body.result;
 }
 
 function findTaskEntry(taskId = state.taskId) {
-  return state.snapshot?.tasks?.find(entry => entry.task.record.id === taskId) || null;
+  return taskDetails.get(taskId) || state.snapshot?.tasks?.find(entry => entry.task.record.id === taskId) || null;
 }
 
 function findTicketItem(ticketId = state.ticketId) {
   if (!ticketId || !state.snapshot) return null;
-  for (const entry of state.snapshot.tasks || []) {
+  for (const entry of [...taskDetails.values(), ...(state.snapshot.tasks || [])]) {
     const found = (entry.tickets || []).find(item => item.ticket.record.id === ticketId);
     if (found) return { taskEntry: entry, ticketEntry: found };
   }
@@ -848,7 +907,7 @@ function findTicketItem(ticketId = state.ticketId) {
 
 function findJobItem(jobId) {
   if (!jobId || !state.snapshot) return null;
-  for (const entry of state.snapshot.tasks || []) {
+  for (const entry of [...taskDetails.values(), ...(state.snapshot.tasks || [])]) {
     for (const ticketItem of entry.tickets || []) {
       const found = (ticketItem.jobs || []).find(job => job.record.id === jobId);
       if (found) return { taskEntry: entry, ticketEntry: ticketItem, job: found };
@@ -920,8 +979,12 @@ async function loadProjects(selectId, routeSelection = null, historyMode = "repl
     state.projectId = null;
     state.taskId = null;
     state.ticketId = null;
+    generation++;
+    watchAbort?.abort();
+    taskDetails.clear();
     state.snapshot = null;
     state.detail = null;
+    await loadCoreIcons(generation);
     state.knowledgeCache.clear();
     state.filters = { workOnly: false, statuses: [], iconKeys: [], workerId: "", query: "" };
     closeDetailModal({ sync: false });
@@ -951,8 +1014,12 @@ async function selectProject(id, selection = null, historyMode = "push") {
   state.ticketId = selection ? selection.ticketId : null;
   state.detail = null;
   state.snapshot = null;
+  completed = { open: false };
+  timeline = {};
+  taskDetails.clear();
   const epoch = generation;
-  const cursor = await refresh(epoch, historyMode);
+  const [cursor] = await Promise.all([refresh(epoch, historyMode), loadCoreIcons(epoch)]);
+  if (epoch === generation) render();
   if (epoch === generation) watch(epoch, cursor);
 }
 
@@ -962,20 +1029,31 @@ async function refresh(epoch = generation, historyMode = "replace") {
     render();
     return 0;
   }
-  const snapshot = await api("project.snapshot", { id: state.projectId });
+  const loaded = await loadBoard(api, state.projectId, isCurrentProtocol());
+  const snapshot = loaded.board;
   if (epoch !== generation) return snapshot.cursor;
   if (state.snapshot && snapshot.cursor < state.snapshot.cursor) return state.snapshot.cursor;
+  lightweightBoard = loaded.lightweight;
+  taskDetails.clear();
+  if (lightweightBoard) {
+    snapshot.timeline = state.snapshot?.timeline || [];
+    if (timeline.loaded) timeline.stale = true;
+  }
   state.snapshot = snapshot;
+  if (completed.open && lightweightBoard) {
+    completed = { open: true };
+    readCompleted(false);
+  }
   state.projects = state.projects.map(project => project.record.id === state.projectId ? snapshot.project : project);
 
-  if (state.ticketId && !findTicketItem(state.ticketId)) {
+  if (!lightweightBoard && state.ticketId && !findTicketItem(state.ticketId)) {
     state.ticketId = null;
     state.detail = null;
   }
   if (state.ticketId) {
     const owner = findTicketItem(state.ticketId);
     if (owner) state.taskId = owner.taskEntry.task.record.id;
-  } else if (state.taskId && !findTaskEntry(state.taskId)) {
+  } else if (!lightweightBoard && state.taskId && !findTaskEntry(state.taskId)) {
     state.taskId = snapshot.tasks[0]?.task.record.id || null;
   }
 
@@ -983,7 +1061,10 @@ async function refresh(epoch = generation, historyMode = "replace") {
     ? modalState.ticketId
     : state.ticketId;
 
-  if (activeTicketId && findTicketItem(activeTicketId)) {
+  if (lightweightBoard && modalState.open && modalState.kind === "task") {
+    fetchTaskDetail(modalState.id).catch(showError);
+  }
+  if (activeTicketId && (findTicketItem(activeTicketId) || (lightweightBoard && modalState.open))) {
     await fetchTicketDetail(activeTicketId, { render: false });
     if (epoch !== generation) return snapshot.cursor;
   } else {
@@ -1005,12 +1086,34 @@ async function fetchTicketDetail(ticketId, { render: renderAfter = true } = {}) 
   if (!ticketId) return;
   const epoch = generation;
   const id = detailTarget(ticketId);
-  const detail = await api("ticket.snapshot", { id });
+  const request = lightweightBoard
+    ? api("ticket.brief", { id }).catch(error => {
+      if (!methodMissing(error)) throw error;
+      return api("ticket.snapshot", { id, compact: true });
+    })
+    : api("ticket.snapshot", { id });
+  const [detail, runHistory] = await Promise.all([
+    request,
+    lightweightBoard && id !== ticketId ? api("run.list", { parent: id }) : null,
+  ]);
+  if (runHistory) detail.runHistory = runHistory.items;
   const selectedTicket = modalState.open ? modalState.ticketId : state.ticketId;
   if (epoch !== generation || selectedTicket !== ticketId || detailTarget(selectedTicket) !== id) return;
   if (state.detail && state.detailId === id && detail.cursor < state.detail.cursor) return;
+  if ((detail.project || detail.project_id) && (detail.project || detail.project_id) !== state.projectId) return;
   state.detail = detail;
   state.detailId = id;
+  const boardTicket = state.snapshot?.tasks.flatMap(entry => entry.tickets)
+    .find(entry => entry.ticket.record.id === ticketId)?.ticket;
+  if (lightweightBoard && boardTicket) {
+    const before = boardTicket.record.depends;
+    boardTicket.record.depends = detail.ticket.record.depends || [];
+    if (renderAfter && state.view === "tree" && !before && boardTicket.record.depends.length) renderTree();
+  }
+  if (!findTicketItem(ticketId) && detail.task?.record?.id) {
+    state.taskId = modalState.taskId = detail.task.record.id;
+    syncUrl();
+  }
   if (renderAfter && modalState.open) renderDetailModal();
   if (renderAfter && state.view === "kanban") renderKanban();
 }
@@ -1027,9 +1130,10 @@ async function watch(epoch, cursor) {
   const controller = watchAbort;
   while (epoch === generation) {
     try {
-      const events = await api("events.wait", { project: state.projectId, cursor }, controller.signal);
-      cursor = events.cursor;
-      if (events.events.length) await refresh(epoch, "replace");
+      const scope = lightweightBoard ? {} : { project: state.projectId };
+      const batch = await api("events.wait", { ...scope, cursor }, controller.signal);
+      await updateFromEvents(batch, epoch);
+      cursor = batch.cursor;
     } catch (error) {
       if (error.name === "AbortError" || epoch !== generation) break;
       connected(false);
@@ -1039,14 +1143,154 @@ async function watch(epoch, cursor) {
 }
 
 async function perform(method, params, ticketIdOverride = null) {
-  if (["run.start", "run.finish"].includes(method)) {
+  if (["run.start", "run.wait", "run.finish"].includes(method)) {
     const tid = ticketIdOverride || modalState.ticketId || state.ticketId;
-    params = { ...params, ticket_id: tid };
+    params = { ...params, ticket: tid };
   }
   const result = await api(method, params);
   clearError();
-  await refresh(generation, "replace");
+  await refreshAfterWrite();
   return result;
+}
+
+
+async function fetchTaskDetail(id) {
+  const epoch = generation;
+  const active = state.snapshot?.tasks.find(entry => entry.task.record.id === id);
+  const [task, tickets] = await Promise.all([api("task.get", { id }), active?.tickets || taskTickets(api, id)]);
+  if (epoch !== generation || (task.record.project && task.record.project !== state.projectId)) return;
+  taskDetails.set(id, { task, tickets });
+  if (modalState.open && modalState.kind === "task" && modalState.id === id) renderDetailModal();
+}
+
+function updateFromEvents(batch, epoch) {
+  const apply = async () => {
+    if (epoch !== generation || batch.cursor <= (state.snapshot?.cursor ?? -1)) return;
+    if (!lightweightBoard) {
+      if (batch.events.length) await refresh(epoch);
+      return;
+    }
+    const previous = state.snapshot;
+    const update = await applyBoardEvents(api, previous, {
+      ...batch, events: batch.events.filter(event => event.id == null || event.id > previous.cursor),
+    });
+    if (epoch !== generation) return;
+    if (previous !== state.snapshot) return apply();
+    if (update.projectDeleted) {
+      await loadProjects();
+      return;
+    }
+    // A page request can finish while the event reads are in flight.
+    state.snapshot = { ...update.board, timeline: previous.timeline };
+    state.projects = state.projects.map(row => row.record.id === state.projectId ? state.snapshot.project : row);
+    if (!update.events.length) return;
+
+    const activeId = modalState.open ? modalState.ticketId : state.ticketId;
+    const activeTask = findTicketItem(activeId)?.taskEntry.task.record.id || modalState.taskId;
+    for (const id of update.affected) taskDetails.delete(id);
+    for (const id of update.knowledge) state.knowledgeCache.delete(id);
+    if (update.visibilityChanged && completed.open) {
+      completed = { open: true };
+      readCompleted(false);
+    }
+    if (update.reloadIcons) loadCoreIcons(epoch).then(() => { if (epoch === generation) render(); }).catch(showError);
+    if (update.knowledge.has(panelState.knowledgeId)) fetchKnowledgeDetail(panelState.knowledgeId).catch(showError);
+    if (modalState.open && modalState.kind === "task"
+        && update.affected.has(modalState.id)) {
+      fetchTaskDetail(modalState.id).catch(showError);
+    }
+    if (activeId && (update.findingsChanged || update.affected.has(activeId) || update.affected.has(activeTask) || update.affected.has(state.detail?.run?.record.id))) {
+      if (update.events.some(event => event.target === activeId && event.event === "record.deleted")) {
+        state.detail = null;
+        state.detailId = null;
+      } else {
+        fetchTicketDetail(activeId).catch(showError);
+      }
+    }
+    if (timeline.loaded && update.events.some(event => event.project === state.projectId)) {
+      if (state.view === "timeline" && !timeline.loading) readTimeline("newer");
+      else timeline.stale = true;
+    }
+    if (epoch !== generation) return;
+    render();
+  };
+  const update = eventUpdates.then(apply);
+  eventUpdates = update.catch(() => {});
+  return update;
+}
+
+async function refreshAfterWrite(historyMode = "replace") {
+  const epoch = generation;
+  if (!lightweightBoard) return refresh(epoch, historyMode);
+  const batch = await api("events.list", { cursor: state.snapshot.cursor });
+  await updateFromEvents(batch, epoch);
+  if (epoch === generation) syncUrl(historyMode);
+}
+
+async function readCompleted(more) {
+  const page = completed;
+  if (page.loading) return;
+  page.loading = true;
+  page.error = "";
+  renderCompleted();
+  try {
+    const response = await completedPage(api, state.projectId, more ? page.next : null);
+    if (page !== completed) return;
+    const entries = new Map((more ? page.items : []).map(item => [item.record.id, item]));
+    for (const item of response.items) entries.set(item.record.id, item);
+    page.items = [...entries.values()];
+    page.next = response.has_more ? response.next_cursor : null;
+  } catch (error) {
+    page.error = error.message;
+  } finally {
+    page.loading = false;
+    if (page === completed) renderCompleted();
+  }
+}
+
+async function readTimeline(mode = "initial") {
+  const page = timeline;
+  if (page.loading) return;
+  page.loading = true;
+  page.error = "";
+  page.stale = false;
+  page.mode = mode;
+  const project = state.projectId;
+  try {
+    let response = await timelinePage(api, project, mode === "older" ? page.next : null);
+    if (page !== timeline || project !== state.projectId) return;
+    const existing = mode === "initial" ? [] : state.snapshot.timeline;
+    const entries = new Map(existing.map(item => [item.id, item]));
+    const earliestUnread = page.cursor ?? 0;
+    while (true) {
+      for (const item of response.items) entries.set(item.id, item);
+      if (mode !== "newer" || !response.has_more || response.next_cursor <= earliestUnread) break;
+      response = await timelinePage(api, project, response.next_cursor);
+      if (page !== timeline || project !== state.projectId) return;
+    }
+    state.snapshot.timeline = [...entries.values()];
+    page.loaded = true;
+    if (mode !== "older") page.cursor = Math.max(earliestUnread, ...entries.keys(), 0);
+    if (mode !== "newer") page.next = response.has_more ? response.next_cursor : null;
+  } catch (error) {
+    page.error = error.message;
+  } finally {
+    page.loading = false;
+    if (page === timeline && state.view === "timeline") renderTimeline();
+  }
+}
+
+async function openHistoryTarget(event) {
+  if (event.ticketId) openTicketDetail(event.taskId, event.ticketId);
+  else if (event.taskId) openTaskDetail(event.taskId);
+  else if (event.jobId) {
+    try {
+      const detail = await api("ticket.brief", { id: event.jobId });
+      openJobDetail(detail.task.record.id, detail.ticket.record.id, event.jobId);
+    } catch (error) {
+      showError(error);
+    }
+  }
 }
 
 const hscrollUpdaters = [];
@@ -1509,7 +1753,7 @@ function renderTree() {
 
     const top = node("div", "card-top");
     const topLeft = node("div", "card-top-left");
-    topLeft.append(statusBadge(record.status), node("span", "card-kind", isTask ? "Task" : "Ticket"));
+    topLeft.append(statusBadge(record.status, record.block), node("span", "card-kind", isTask ? "Task" : "Ticket"));
     top.append(topLeft, copyIdButton(record.id));
 
     const title = node("h3", "card-title", recordTitle(record));
@@ -1519,7 +1763,7 @@ function renderTree() {
     const done = item.jobs.filter(job => job.record.status === "completed").length;
     const depNote = item.dependsTitles?.length ? ` · 先行 ${item.dependsTitles.length}件` : "";
     const summaryText = isTask
-      ? `達成条件 ${(record.criteria || []).length}件 · Ticket ${item.ticketCount}件`
+      ? [record.criteria && `達成条件 ${record.criteria.length}件`, `Ticket ${item.ticketCount}件`].filter(Boolean).join(" · ")
       : `${person} · ${done}/${item.jobs.length} Job${depNote}`;
     const summaryEl = node("p", "card-summary", summaryText);
     summaryEl.title = summaryText;
@@ -1538,7 +1782,13 @@ function renderTree() {
       bottom.append(icons);
     }
 
+    const extras = cardExtras(item.row, isTask ? null : item.ticketId,
+      isTask ? findTaskEntry(item.taskId)?.tickets : []);
     card.append(top, title, summaryEl, bottom);
+    if (extras.childElementCount) {
+      summaryEl.hidden = true;
+      bottom.before(extras);
+    }
 
     const openCard = () => {
       if (isTask) openTaskDetail(item.taskId);
@@ -1845,7 +2095,7 @@ function renderKanban() {
           const topLeft = node("div", "card-top-left");
           const taskPill = node("span", "kanban-task-pill", card.taskTitle);
           taskPill.title = card.taskTitle;
-          topLeft.append(statusBadge(card.status), taskPill);
+          topLeft.append(statusBadge(card.status, card.block), taskPill);
           top.append(topLeft, copyIdButton(card.ticketId));
 
           const title = node("h4", "card-title", card.title);
@@ -1881,6 +2131,8 @@ function renderKanban() {
 
           el.append(top, title);
           if (midSlot.childElementCount) el.append(midSlot);
+          const extras = cardExtras(findTicketItem(card.ticketId)?.ticketEntry.ticket, card.ticketId);
+          if (extras.childElementCount) el.append(extras);
           el.append(bottom);
           el.addEventListener("click", () => openTicketDetail(card.taskId, card.ticketId));
           el.addEventListener("keydown", event => {
@@ -1953,12 +2205,13 @@ function renderList() {
       titleEl.title = recordTitle(record);
       const actions = node("div", "list-row-actions");
       actions.append(copyIdButton(record.id), node("span", "row-chevron", "›"));
-      head.append(statusBadge(record.status), titleEl, actions);
+      head.append(statusBadge(record.status, record.block), titleEl, actions);
 
       const foot = node("div", "list-row-foot");
       let sub = "";
       if (isTask) {
-        sub = `Task · 達成条件 ${(record.criteria || []).length}件 · Ticket ${item.ticketCount}件`;
+        sub = ["Task", record.criteria && `達成条件 ${record.criteria.length}件`,
+          `Ticket ${item.ticketCount}件`].filter(Boolean).join(" · ");
       } else {
         const done = item.jobs.filter(job => job.record.status === "completed").length;
         sub = `Ticket · ${ticketAssignee(record)} · ${done}/${item.jobs.length} Job`;
@@ -1988,6 +2241,9 @@ function renderList() {
       foot.append(subEl, jobsSlot);
 
       rowEl.append(head, foot);
+      const extras = cardExtras(item.row, isTask ? null : item.ticketId,
+        isTask ? findTaskEntry(item.taskId)?.tickets : []);
+      if (extras.childElementCount) rowEl.append(extras);
       const activate = () => {
         if (isTask) openTaskDetail(item.taskId);
         else openTicketDetail(item.taskId, item.ticketId);
@@ -2012,15 +2268,31 @@ function renderList() {
    ================================ */
 function renderTimeline() {
   cleanupCanvasController();
-  const allEvents = timelineRows(state.snapshot, { timeZone: state.timeZone });
+  if (lightweightBoard && (!timeline.loaded || timeline.stale) && !timeline.loading && !timeline.error) {
+    readTimeline(timeline.loaded ? "newer" : "initial");
+  }
+  const allEvents = timelineRows(state.snapshot, { timeZone: state.timeZone, includeUnmappedJobs: lightweightBoard });
   const filtering = hasActiveFilters(state.filters);
   const events = filtering
     ? filterTimelineRows(allEvents, state.snapshot, state.filters, state.customIcons)
     : allEvents;
 
   const scroll = node("div", "timeline-scroll");
+  const paging = () => {
+    if (!lightweightBoard) return;
+    if (timeline.loading) scroll.append(node("p", "detail-text", "読み込み中…"));
+    else if (timeline.error) scroll.append(node("p", "detail-text", timeline.error),
+      actionButton("再試行", () => readTimeline(timeline.mode)));
+    else if (timeline.next != null) scroll.append(actionButton("前の履歴を読み込む", () => {
+      readTimeline("older");
+      renderTimeline();
+    }));
+  };
   if (!allEvents.length) {
-    scroll.append(node("p", "empty-overview", "作成・削除・状態変更の履歴はまだありません。"));
+    if (!timeline.loading && !timeline.error) {
+      scroll.append(node("p", "empty-overview", "表示できる作成・削除・状態変更の履歴はありません。"));
+    }
+    paging();
     $("view-content").replaceChildren(scroll);
     return;
   }
@@ -2034,6 +2306,7 @@ function renderTimeline() {
       empty.append(reset);
     }
     scroll.append(empty);
+    paging();
     $("view-content").replaceChildren(scroll);
     return;
   }
@@ -2045,7 +2318,8 @@ function renderTimeline() {
       const dateText = event.zoneLabel ? `${currentDate} · ${event.zoneLabel}` : currentDate;
       scroll.append(node("p", "timeline-date", dateText));
     }
-    const rowEl = node(event.navigable ? "button" : "div", "timeline-row");
+    const navigable = event.navigable || (lightweightBoard && event.canOpen);
+    const rowEl = node(navigable ? "button" : "div", "timeline-row");
     rowEl.dataset.target = event.targetId;
     const detail = event.jobTitle || event.activity;
     rowEl.title = `${event.title} · ${detail} · ${event.fullLabel}`;
@@ -2054,16 +2328,14 @@ function renderTimeline() {
       node("span", "timeline-row-detail", detail),
     );
     if (event.status) rowEl.append(statusBadge(event.status));
-    if (event.navigable) {
+    if (navigable) {
       rowEl.type = "button";
-      rowEl.onclick = () => {
-        if (event.ticketId) openTicketDetail(event.taskId, event.ticketId);
-        else openTaskDetail(event.taskId);
-      };
+      rowEl.onclick = () => openHistoryTarget(event);
     }
     scroll.append(rowEl);
   }
 
+  paging();
   $("view-content").replaceChildren(scroll);
 }
 
@@ -2115,6 +2387,7 @@ function openTaskDetail(taskId, { pushBack = false, historyMode = "push" } = {})
   syncUrl(historyMode);
   renderDetailModal();
   ensureModalOpen();
+  if (lightweightBoard) fetchTaskDetail(taskId).catch(showError);
 }
 
 function openTicketDetail(taskId, ticketId, { pushBack = false, historyMode = "push" } = {}) {
@@ -2164,6 +2437,257 @@ function openJobDetail(taskId, ticketId, jobId, { pushBack = false, historyMode 
   if (resolvedTicketId) fetchTicketDetail(resolvedTicketId).catch(showError);
 }
 
+
+function markdown(value, artifacts = []) {
+  const content = node("div", "markdown");
+  content.innerHTML = renderMarkdown(value, artifacts);
+  content.onclick = event => {
+    const reference = event.target.closest("button[data-artifact]");
+    if (reference) openArtifactPreview(artifacts[Number(reference.dataset.artifact)]);
+  };
+  return content;
+}
+
+function actionButton(label, action, className = "btn secondary sm") {
+  const button = node("button", className, label);
+  button.type = "button";
+  button.onclick = event => {
+    event.stopPropagation();
+    action();
+  };
+  return button;
+}
+
+function externalLink(label, url) {
+  const link = node("a", "", label);
+  link.href = url;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.onclick = event => event.stopPropagation();
+  return link;
+}
+
+function artifactControl(artifact) {
+  const control = artifact.url ? externalLink(artifact.label, artifact.url)
+    : artifact.local ? actionButton(artifact.label, () => openArtifactPreview(artifact), "markdown-artifact")
+    : node("span", "", artifact.label);
+  control.title = artifact.uri;
+  control.onpointerdown = event => event.stopPropagation();
+  return control;
+}
+
+function artifactsOf(wrapper) {
+  return normalizeArtifacts(wrapper?.record?.artifacts ?? wrapper?.record?.evidence, state.snapshot?.artifacts);
+}
+
+function artifactSection(artifacts, title = "成果物") {
+  const container = node("div", "artifact-groups");
+  for (const artifact of artifacts) {
+    const item = node("article", "artifact-card");
+    const header = node("div", "artifact-item");
+    header.append(artifactControl(artifact), node("small", "", artifact.kind));
+    if (artifact.status === "replaced") header.append(node("small", "", "旧版"));
+    if (artifact.local) header.append(actionButton("パスをコピー", () => copyText(artifact.uri, "パスをコピーしました")));
+    item.append(header);
+    if (artifact.summary) item.append(node("p", "detail-text", artifact.summary));
+    container.append(item);
+  }
+  return detailSection(title, container);
+}
+
+async function openArtifactPreview(artifact) {
+  if (!artifact?.local) return;
+  const dialog = $("artifact-preview");
+  $("artifact-title").textContent = artifact.label;
+  $("artifact-path").textContent = artifact.uri;
+  $("artifact-copy").onclick = () => copyText(artifact.uri, "パスをコピーしました");
+  const body = node("div", "modal-body", "読み込み中…");
+  $("artifact-preview-content").replaceChildren(body);
+  if (!dialog.open) dialog.showModal();
+  try {
+    const query = new URLSearchParams({ uri: artifact.uri, kind: artifact.kind });
+    const response = await fetch(profileUrl(`/api/artifact-preview?${query}`));
+    const preview = await response.json();
+    if (!response.ok) throw new Error(preview.error || "プレビューを読み込めません。");
+    if (preview.kind === "image") {
+      const image = node("img", "artifact-image");
+      image.alt = artifact.label;
+      image.src = `data:${preview.mime};base64,${preview.data}`;
+      body.replaceChildren(image);
+    } else if (preview.kind === "markdown") {
+      body.replaceChildren(markdown(preview.content));
+    } else {
+      body.replaceChildren(node("pre", "artifact-text", preview.content));
+    }
+  } catch (error) {
+    body.textContent = error.message;
+  }
+}
+
+function cardExtras(wrapper, ticketId = null, childTickets = []) {
+  const extras = node("div", "card-extras");
+  const artifacts = artifactsOf(wrapper);
+  if (artifacts.length) {
+    extras.append(node("span", "card-extra-badge", `成果物 ${artifacts.length}`));
+    for (const artifact of artifacts.slice(0, 2)) extras.append(artifactControl(artifact));
+  }
+  const owners = new Set([ticketId, ...childTickets.map(item => item.ticket.record.id)].filter(Boolean));
+  const watches = (state.snapshot?.watches || []).filter(watch =>
+    currentWatch(watch) && owners.has(watch.ticket || findJobItem(watch.job)?.ticketEntry.ticket.record.id));
+  const watch = watches.find(item => item.kind === "github_pr") || watches[0];
+  if (watch) {
+    const display = watchDisplay(watch);
+    const badge = actionButton(display.badge + (watches.length > 1 ? ` +${watches.length - 1}` : ""), openWatches, "card-extra-badge");
+    badge.title = display.subject;
+    badge.onpointerdown = event => event.stopPropagation();
+    extras.prepend(badge);
+  }
+  return extras;
+}
+
+function currentWatch(watch) {
+  return ["active", "paused", "triggered"].includes(watch.status);
+}
+
+function renderWatches() {
+  const watches = (state.snapshot?.watches || []).filter(currentWatch);
+  const trigger = $("open-watches");
+  trigger.hidden = !lightweightBoard || !state.snapshot;
+  trigger.textContent = `監視中（Watches） ${watches.filter(watch => watch.status === "active").length}`;
+  if (!$("watches-dialog").open) return;
+  const list = node("div", "watch-list");
+  const destination = watch => {
+    const job = watch.job && findJobItem(watch.job);
+    const ticketId = watch.ticket || job?.ticketEntry.ticket.record.id;
+    const owner = ticketId && findTicketItem(ticketId);
+    return {
+      ticketId,
+      taskId: owner?.taskEntry.task.record.id,
+      ticketTitle: owner && recordTitle(owner.ticketEntry.ticket.record),
+      jobTitle: job && recordTitle(job.job.record),
+    };
+  };
+  list.innerHTML = renderWatchRows(watches, destination);
+  list.onclick = async event => {
+    const target = event.target.closest("button[data-watch-jump]");
+    if (!target) return;
+    const watch = watches.find(item => item.id === target.dataset.watchId);
+    if (!watch) return;
+    const { ticketId, taskId } = destination(watch);
+    try {
+      const detail = taskId ? null : await api("ticket.brief", { id: ticketId || watch.job });
+      $("watches-dialog").close();
+      if (target.dataset.watchJump === "Ticket") openTicketDetail(taskId || detail?.task.record.id, ticketId);
+      else openJobDetail(taskId || detail?.task.record.id, ticketId || detail?.ticket.record.id, watch.job);
+    } catch (error) {
+      showError(error);
+    }
+  };
+  if (!watches.length) list.append(node("p", "detail-text", "表示できる監視はありません。"));
+  $("watches-body").replaceChildren(list);
+}
+
+async function openWatches() {
+  const dialog = $("watches-dialog");
+  if (!dialog.open) dialog.showModal();
+  renderWatches();
+  const epoch = generation;
+  const snapshot = state.snapshot;
+  try {
+    const result = await api("watch.list", { project: state.projectId });
+    if (epoch !== generation || snapshot !== state.snapshot) return;
+    state.snapshot.watches = result.items;
+    renderWatches();
+  } catch (error) {
+    if (!methodMissing(error)) showError(error);
+  }
+}
+
+function appendWorkScope(sections, record) {
+  for (const [label, entries] of [["作業パス", record.paths], ["許可事項", record.permissions]]) {
+    if (entries?.length) sections.push(detailSection(label, node("p", "detail-text", entries.join("\n"))));
+  }
+  if (record.noask) sections.push(detailSection("確認", node("p", "detail-text", "通常の確認を省略する")));
+}
+
+function findingsSection(entries) {
+  if (!entries?.length) return null;
+  const projectFindings = new Map((state.snapshot?.findings || []).map(item => {
+    const record = item.record ?? item;
+    return [record.id, record];
+  }));
+  const list = node("div", "artifact-groups");
+  for (const entry of entries) {
+    const brief = entry.record ?? entry;
+    const finding = projectFindings.get(brief.id) ?? brief;
+    const card = node("article", "artifact-card");
+    const kind = finding.kind === "issue" ? "課題" : "提案";
+    card.append(
+      node("strong", "", finding.summary),
+      node("small", "finding-meta", [kind, finding.status, finding.count && `${finding.count}件`].filter(Boolean).join(" · ")),
+    );
+    if (finding.detail) card.append(markdown(finding.detail));
+    if (finding.paths?.length) card.append(node("p", "detail-text", finding.paths.join("\n")));
+    if (finding.reason) card.append(node("p", "detail-text", finding.reason));
+    if (finding.tickets?.length) {
+      const links = node("div", "modal-actions");
+      for (const id of finding.tickets) {
+        const owner = findTicketItem(id);
+        links.append(actionButton(owner?.ticketEntry.ticket.record.title || id, () => {
+          $("findings-dialog").close();
+          openTicketDetail(owner?.taskEntry.task.record.id, id, { pushBack: true });
+        }));
+      }
+      card.append(links);
+    }
+    list.append(card);
+  }
+  return detailSection("報告（Findings）", list);
+}
+
+function renderFindings() {
+  const findings = state.snapshot?.findings || [];
+  const trigger = $("open-findings");
+  trigger.hidden = !isCurrentProtocol() || !state.snapshot;
+  trigger.textContent = `報告（Findings） ${findings.length}`;
+  if ($("findings-dialog").open) {
+    $("findings-body").replaceChildren(findingsSection(findings)
+      || node("p", "detail-text", "報告はありません。"));
+  }
+}
+
+function renderCompleted() {
+  const section = $("completed-tasks");
+  section.hidden = !lightweightBoard || !state.snapshot;
+  if (section.hidden) return;
+  $("completed-toggle").textContent = `完了・中止のTask（完了 ${state.snapshot.completed ?? 0}件・中止 ${state.snapshot.canceled ?? 0}件）`;
+  section.open = Boolean(completed.open);
+  const body = $("completed-body");
+  if (!completed.open) {
+    body.replaceChildren();
+    return;
+  }
+  const list = node("div", "completed-list");
+  for (const task of completed.items || []) {
+    const row = node("div", "completed-row");
+    row.append(statusBadge(task.record.status),
+      actionButton(recordTitle(task.record), () => openTaskDetail(task.record.id), "markdown-artifact"));
+    const extras = cardExtras(task);
+    if (extras.childElementCount) row.append(extras);
+    list.append(row);
+  }
+  if (completed.loading) list.append(node("p", "detail-text", "読み込み中…"));
+  else if (completed.error) {
+    list.append(node("p", "detail-text", completed.error),
+      actionButton("再試行", () => readCompleted(Boolean(completed.items))));
+  } else if (completed.next != null) {
+    list.append(actionButton("さらに読み込む", () => readCompleted(true)));
+  } else if (!completed.items?.length) {
+    list.append(node("p", "detail-text", "完了・中止のTaskはありません。"));
+  }
+  body.replaceChildren(list);
+}
+
 function detailSection(label, ...children) {
   const sec = node("section", "detail-section");
   sec.append(node("div", "detail-section-label", label), ...children);
@@ -2171,10 +2695,16 @@ function detailSection(label, ...children) {
 }
 
 function workContextSection(context, actions = []) {
-  if (!Array.isArray(context)) context = [];
+  if (!Array.isArray(context)) context = context ? [context] : [];
   if (!context.length && !actions.length) return null;
   const list = node("ul", "detail-criteria");
-  for (const text of context) list.append(node("li", "detail-text", text));
+  for (const entry of context) {
+    const value = typeof entry === "string" ? entry : entry?.context;
+    if (!value) continue;
+    const item = node("li");
+    item.append(markdown(value));
+    list.append(item);
+  }
   const section = detailSection("作業文脈");
   if (actions.length) {
     const bar = node("div", "modal-actions");
@@ -2206,10 +2736,13 @@ function renderTaskModal(taskId) {
   const record = task.record;
   const isEnd = terminal(task);
   const readOnly = isReadOnly();
-  const deletable = canDeleteTask(state.snapshot, task) && !readOnly;
-  const purgeable = canPurgeTask(state.snapshot, task) && !readOnly;
+  const taskSnapshot = lightweightBoard
+    ? { ...state.snapshot, tasks: [entry, ...state.snapshot.tasks.filter(item => item.task.record.id !== taskId)] }
+    : state.snapshot;
+  const deletable = canDeleteTask(taskSnapshot, task) && !readOnly;
+  const purgeable = canPurgeTask(taskSnapshot, task) && !readOnly;
 
-  setStatusBadge($("detail-status"), record.status);
+  setStatusBadge($("detail-status"), record.status, record.block);
   $("detail-kind").textContent = "Task";
   $("detail-modal-title").textContent = recordTitle(record);
   $("detail-modal-id").textContent = record.id;
@@ -2236,13 +2769,11 @@ function renderTaskModal(taskId) {
     sections.push(detailSection("期限", node("p", "detail-text", formatTimestamp(record.deadline, state.timeZone))));
   }
 
-  if (record.resume) {
-    sections.push(detailSection("再開条件", node("p", "detail-text", record.resume)));
-  }
-
+  const artifacts = artifactsOf(task);
+  if (artifacts.length) sections.push(artifactSection(artifacts));
   const evidence = task.constraints?.completion_evidence || record.result;
   if (evidence) {
-    sections.push(detailSection("結果・完了の根拠", node("p", "detail-text", evidence)));
+    sections.push(detailSection("結果・完了の根拠", markdown(evidence, artifacts)));
   }
 
   // Child Tickets section with `+` header action
@@ -2268,7 +2799,7 @@ function renderTaskModal(taskId) {
       rowEl.setAttribute("role", "button");
       rowEl.tabIndex = 0;
       rowEl.append(
-        statusBadge(tr.status),
+        statusBadge(tr.status, tr.block),
         node("span", "modal-item-title", recordTitle(tr)),
         copyIdButton(tr.id),
         node("span", "row-chevron", "›"),
@@ -2360,7 +2891,7 @@ function renderTicketModal(ticketId) {
   const liveRun = liveDetail?.run || null;
   const snapshotJobs = found?.ticketEntry?.jobs || (record.jobs || []).map(j => ({ record: j }));
 
-  setStatusBadge($("detail-status"), record.status);
+  setStatusBadge($("detail-status"), record.status, record.block);
   $("detail-kind").textContent = "Ticket";
   $("detail-modal-title").textContent = recordTitle(record);
   $("detail-modal-id").textContent = record.id;
@@ -2389,7 +2920,7 @@ function renderTicketModal(ticketId) {
     rowEl.dataset.jobRow = job.record.id;
     rowEl.append(
       createJobDot(job, { interactive: false }),
-      statusBadge(job.record.status),
+      statusBadge(job.record.status, job.record.block),
       node("span", "modal-item-title", recordTitle(job.record)),
       copyIdButton(job.record.id),
       node("span", "row-chevron", "›"),
@@ -2418,7 +2949,7 @@ function renderTicketModal(ticketId) {
   if (liveJob && isLegacy()) {
     const activity = node("div", "modal-row-list");
     const current = node("div", "modal-item-row");
-    current.append(statusBadge(liveJob.record.status), node("span", "modal-item-title", recordTitle(liveJob.record)));
+    current.append(statusBadge(liveJob.record.status, liveJob.record.block), node("span", "modal-item-title", recordTitle(liveJob.record)));
     activity.append(current);
     if (liveRun) {
       const runStatus = liveRun.active ? "実行中" : liveRun.record.ended ? "終了" : "停止・未確認";
@@ -2435,7 +2966,7 @@ function renderTicketModal(ticketId) {
       createJobDot(liveJob, { interactive: false }),
       node("span", "", recordTitle(liveJob.record)),
     );
-    runHeader.append(runTitle, statusBadge(liveJob.record.status));
+    runHeader.append(runTitle, statusBadge(liveJob.record.status, liveJob.record.block));
     runCard.append(runHeader);
 
     if ((liveJob.record.criteria || []).length) {
@@ -2449,29 +2980,24 @@ function renderTicketModal(ticketId) {
       || ["paused", "blocked"].includes(record.status)
       || ["paused", "blocked"].includes(liveJob.record.status)
       || liveRun?.constraints?.stop_requested;
-    const runPrepared = liveJob.record.run === true;
     const runStatus = active ? "Run実行中" : liveRun ? "Run終了" : "Run未開始";
-    if (held || runPrepared) {
-      runCard.append(node("p", "detail-text", held ? "停止・保留の状態を確認してください。" : runStatus));
-    }
+    runCard.append(node("p", "detail-text", held ? "停止・保留の状態を確認してください。" : runStatus));
 
     const execActions = node("div", "modal-actions");
-    const statusAction = createJobStatusButton(liveJob, liveRun);
+    const statusAction = createWorkStatusButton(liveJob, liveRun);
     if (statusAction) execActions.append(statusAction);
-    if (runPrepared) {
-      const startBtn = node("button", "btn primary sm", "Runを開始");
-      startBtn.type = "button";
-      startBtn.disabled = readOnly || active || held || !["todo", "doing"].includes(liveJob.record.status) || !["todo", "doing"].includes(record.status);
-      if (readOnly) startBtn.title = READ_ONLY_TIP;
-      startBtn.onclick = () => startRunFlow(liveDetail, ticketId, startBtn);
+    const startBtn = node("button", "btn primary sm", "Runを開始");
+    startBtn.type = "button";
+    startBtn.disabled = readOnly || active || held || !["todo", "doing"].includes(liveJob.record.status) || !["todo", "doing"].includes(record.status);
+    if (readOnly) startBtn.title = READ_ONLY_TIP;
+    startBtn.onclick = () => startRunFlow(liveDetail, ticketId, startBtn);
 
-      const finishBtn = node("button", "btn secondary sm", "Runを終了");
-      finishBtn.type = "button";
-      finishBtn.disabled = readOnly || !active;
-      if (readOnly) finishBtn.title = READ_ONLY_TIP;
-      finishBtn.onclick = () => openFinishRunDialog(liveRun, ticketId);
-      execActions.append(startBtn, finishBtn);
-    }
+    const finishBtn = node("button", "btn secondary sm", "Runを終了");
+    finishBtn.type = "button";
+    finishBtn.disabled = readOnly || !active;
+    if (readOnly) finishBtn.title = READ_ONLY_TIP;
+    finishBtn.onclick = () => openFinishRunDialog(liveRun, ticketId);
+    execActions.append(startBtn, finishBtn);
     runCard.append(execActions);
 
     sections.push(detailSection("現在Jobの実行", runCard));
@@ -2483,38 +3009,32 @@ function renderTicketModal(ticketId) {
     knowledge.type = "button";
     knowledge.onclick = () => openTicketKnowledgeDialog(ticket);
     contextActions.push(knowledge);
-    const task = found?.taskEntry.task;
-    if (task && !terminal(task)) {
-      const handoffs = node("button", "btn secondary sm", "申し送りを編集");
-      handoffs.type = "button";
-      handoffs.onclick = () => openTicketHandoffDialog(ticket, task);
-      contextActions.push(handoffs);
+    if (liveDetail?.ticket && isCurrentProtocol()) {
+      contextActions.push(actionButton("申し送りを編集", () => openTicketHandoffDialog(ticket)));
     }
   }
-  const context = workContextSection(liveDetail?.context, contextActions);
+  const handoff = record.handoff;
+  const context = workContextSection(handoff ? liveDetail?.context?.slice(0, -1) : liveDetail?.context, contextActions);
   if (context) sections.push(context);
-
-  // Metadata sections
-  if (record.resume) {
-    sections.push(detailSection("再開条件", node("p", "detail-text", record.resume)));
+  if (handoff) {
+    const content = node("div");
+    content.append(markdown(handoff.content));
+    if (handoff.updated) content.append(node("small", "", formatTimestamp(handoff.updated, state.timeZone)));
+    sections.push(detailSection("申し送り", content));
   }
+  appendWorkScope(sections, record);
+  const findings = findingsSection(liveDetail?.findings);
+  if (findings) sections.push(findings);
   if ((record.refs || []).length) {
     const refText = record.refs.map(ref => {
-      const target = findTicketItem(ref.ticket_id)?.ticketEntry.ticket.record;
-      return [target ? recordTitle(target) : ref.ticket_id, ref.kind, ref.note].filter(Boolean).join(" · ");
+      const target = findTicketItem(ref.ticket)?.ticketEntry.ticket.record;
+      return [target ? recordTitle(target) : ref.ticket, ref.kind, ref.note].filter(Boolean).join(" · ");
     }).join("\n");
     sections.push(detailSection("関連参照", node("p", "detail-text", refText)));
   }
-  if ((record.artifacts || []).length) {
-    sections.push(detailSection("成果物", node("p", "detail-text", record.artifacts.join("\n"))));
-  }
-  if (isLegacy() && record.handoffs?.length) {
-    const handoffs = node("ul", "detail-criteria");
-    for (const handoff of record.handoffs) handoffs.append(node("li", "", handoff));
-    sections.push(detailSection("引き継ぎ（Handoff）", handoffs));
-  }
-  if (record.cancel_reason) {
-    sections.push(detailSection("中止理由", node("p", "detail-text", record.cancel_reason)));
+  if (record.result) sections.push(detailSection("結果", markdown(record.result, artifactsOf(liveDetail?.task))));
+  if (record.status === "canceled" && record.reason) {
+    sections.push(detailSection("中止理由", node("p", "detail-text", record.reason)));
   }
 
   sections.push(detailSection("担当", node("p", "detail-text", ticketAssignee(record))));
@@ -2555,7 +3075,20 @@ function renderTicketModal(ticketId) {
   if (state.config.watch_prefix) leftFooter.append(watchBtn);
 
   const rightFooter = node("div", "modal-actions");
+  if (lightweightBoard && liveDetail && !isEnd && !readOnly && snapshotJobs.every(terminal)) {
+    rightFooter.append(actionButton("Ticketを完了", () => {
+      openDialog("Ticketを完了", completionFields(), async values => {
+        await perform("status.set", {
+          id: record.id, revision: ticket.revision, status: "completed", ...completionValues(values),
+        });
+        showToast("Ticketを完了しました");
+      }, "確定");
+    }, "btn primary sm"));
+  }
   if (!isEnd) {
+    if (liveDetail?.ticket && isCurrentProtocol()) {
+      rightFooter.append(createWorkStatusButton(ticket, null, "Ticket"));
+    }
     const cancelBtn = node("button", "btn danger sm", "中止");
     cancelBtn.type = "button";
     cancelBtn.disabled = readOnly;
@@ -2598,7 +3131,7 @@ function renderJobModal(jobId) {
 
   const record = job.record;
 
-  setStatusBadge($("detail-status"), record.status);
+  setStatusBadge($("detail-status"), record.status, record.block);
   $("detail-kind").textContent = "Job";
   $("detail-modal-title").textContent = recordTitle(record);
   $("detail-modal-id").textContent = record.id;
@@ -2606,9 +3139,10 @@ function renderJobModal(jobId) {
 
   const sections = [];
 
-  const currentJob = found?.ticketEntry.jobs.find(candidate => !terminal(candidate));
-  if (liveJob && currentJob?.record.id === jobId) {
-    const statusAction = createJobStatusButton(liveJob, liveDetail.run);
+  const currentJobId = found?.ticketEntry.jobs.find(candidate => !terminal(candidate))?.record.id
+    || liveDetail?.ticket.record.jobs?.find(candidate => !terminal({ record: candidate }))?.id;
+  if (liveJob && currentJobId === jobId) {
+    const statusAction = createWorkStatusButton(liveJob, liveDetail.run);
     if (statusAction) {
       const actions = node("div", "modal-actions");
       actions.append(statusAction);
@@ -2619,9 +3153,11 @@ function renderJobModal(jobId) {
   const context = workContextSection(liveDetail?.context);
   if (context) sections.push(context);
 
-  if (record.instructions) {
-    sections.push(detailSection("手順", node("p", "detail-text", record.instructions)));
-  }
+  const artifacts = artifactsOf(job);
+  if (record.instructions) sections.push(detailSection("手順", markdown(record.instructions, artifacts)));
+  appendWorkScope(sections, record);
+  const findings = findingsSection(liveDetail?.findings);
+  if (findings) sections.push(findings);
 
   if ((record.criteria || []).length) {
     const ul = node("ul", "detail-criteria");
@@ -2630,16 +3166,17 @@ function renderJobModal(jobId) {
   }
 
   if (record.resume) {
-    sections.push(detailSection("再開条件", node("p", "detail-text", record.resume)));
+    sections.push(detailSection("再開条件", markdown(record.resume)));
   }
 
-  if (record.result) {
-    sections.push(detailSection("結果", node("p", "detail-text", record.result)));
-  }
+  if (record.result) sections.push(detailSection("結果", markdown(record.result, artifacts)));
+  if (artifacts.length) sections.push(artifactSection(artifacts, "確認証拠"));
 
   const runs = isLegacy()
     ? (liveDetail?.runs_by_job?.[jobId] || []).map(run => ({ ...run.record, active: run.active }))
-    : [...(record.runs || [])];
+    : liveDetail?.runHistory
+      ? liveDetail.runHistory.map(run => ({ ...run.record, active: run.active }))
+      : [...(record.runs || [])];
   if (!isLegacy() && liveDetail?.run && liveJob && !runs.some(r => r.id === liveDetail.run.record.id)) {
     runs.push({ ...liveDetail.run.record, active: liveDetail.run.active, progress: liveDetail.run.progress });
   }
@@ -2661,10 +3198,11 @@ function renderJobModal(jobId) {
         endedStr ? `終了 ${endedStr}` : "",
       ].filter(Boolean);
       if (infoParts.length) item.append(node("p", "detail-text", infoParts.join(" · ")));
+      if (run.wait?.watch) item.append(node("p", "detail-text", watchDisplay(run.wait.watch).badge));
       runList.append(item);
     }
     sections.push(detailSection(`実行履歴（${runs.length}件）`, runList));
-  } else if (record.run === true) {
+  } else if (isCurrentProtocol()) {
     sections.push(detailSection("実行履歴", node("p", "detail-text", "まだ実行履歴はありません。")));
   }
 
@@ -2739,8 +3277,8 @@ function findTimelineKnowledgeFallback(knowledgeId) {
 function resolveKnowledgeEntry(knowledgeId) {
   if (!knowledgeId) return null;
   const inSnapshot = (state.snapshot?.knowledge || []).find(k => k.record.id === knowledgeId);
-  if (inSnapshot) return inSnapshot;
   if (state.knowledgeCache.has(knowledgeId)) return state.knowledgeCache.get(knowledgeId);
+  if (inSnapshot?.record.content !== undefined) return inSnapshot;
   return findTimelineKnowledgeFallback(knowledgeId);
 }
 
@@ -2769,7 +3307,7 @@ async function fetchKnowledgeDetail(knowledgeId) {
 }
 
 function openKnowledgeDetail(knowledgeId, { historyMode = "push" } = {}) {
-  const inSnapshot = (state.snapshot?.knowledge || []).some(k => k.record.id === knowledgeId);
+  const inSnapshot = (state.snapshot?.knowledge || []).some(k => k.record.id === knowledgeId && k.record.content !== undefined);
   const needsFetch = Boolean(knowledgeId) && !inSnapshot;
   openPanelModal("knowledge-detail", {
     knowledgeId,
@@ -3034,7 +3572,7 @@ function renderKnowledgeListPanel() {
     const row = node("div", "modal-item-row" + (rec.status === "active" ? " is-knowledge-active" : ""));
     row.setAttribute("role", "button");
     row.tabIndex = 0;
-    const firstLine = String(rec.content || "").split(/\r?\n/)[0] || rec.id;
+    const firstLine = String(rec.content || rec.summary || "").split(/\r?\n/)[0] || rec.id;
     row.append(
       statusBadge(rec.status),
       node("span", "modal-item-title", firstLine),
@@ -3095,12 +3633,12 @@ function renderKnowledgeDetailPanel() {
   $("panel-actions").replaceChildren(copyBtn);
 
   const sections = [
-    detailSection("内容", node("p", "detail-text", rec.content || "")),
+    detailSection("内容", markdown(rec.content || "")),
   ];
   if (rec.basis) sections.push(detailSection("根拠", node("p", "detail-text", rec.basis)));
 
-  if (rec.supersedes) {
-    const prev = items.find(k => k.record.id === rec.supersedes) || state.knowledgeCache.get(rec.supersedes);
+  if (rec.prev) {
+    const prev = items.find(k => k.record.id === rec.prev) || state.knowledgeCache.get(rec.prev);
     const prevRow = node("div", "modal-item-row");
     prevRow.setAttribute("role", "button");
     prevRow.tabIndex = 0;
@@ -3112,12 +3650,12 @@ function renderKnowledgeDetailPanel() {
       );
     } else {
       prevRow.append(
-        statusBadge("supersed"),
-        node("span", "modal-item-title", rec.supersedes),
+        statusBadge("replaced"),
+        node("span", "modal-item-title", rec.prev),
         node("span", "row-chevron", "›"),
       );
     }
-    const openPrev = () => openKnowledgeDetail(rec.supersedes, { historyMode: "push" });
+    const openPrev = () => openKnowledgeDetail(rec.prev, { historyMode: "push" });
     prevRow.onclick = openPrev;
     prevRow.onkeydown = e => {
       if (e.target === prevRow && (e.key === "Enter" || e.key === " ")) {
@@ -3307,12 +3845,54 @@ async function applyRouteModal(route, { historyMode = "replace" } = {}) {
 /* ================================
    Main Render Loop
    ================================ */
+function scheduleDependencies() {
+  if (!lightweightBoard || !state.snapshot || !(["tree", "kanban"].includes(state.view) || state.filters.workOnly)) return;
+  const boardProject = state.projectId;
+  const epoch = generation;
+  if (dependenciesEpoch === epoch) return;
+  const pending = state.snapshot.tasks.flatMap(entry => entry.tickets.map(item => item.ticket))
+    .filter(ticket => !Object.hasOwn(ticket.record, "depends") && !dependenciesAttempted.has(ticket));
+  if (!pending.length) return;
+  dependenciesEpoch = epoch;
+  requestAnimationFrame(() => setTimeout(async () => {
+    let changed = false;
+    try {
+      for (let offset = 0; offset < pending.length; offset += 4) {
+        if (generation !== epoch || state.projectId !== boardProject
+            || !(["tree", "kanban"].includes(state.view) || state.filters.workOnly)) break;
+        await Promise.all(pending.slice(offset, offset + 4).map(async ticket => {
+          if (Object.hasOwn(ticket.record, "depends")) return;
+          dependenciesAttempted.add(ticket);
+          try {
+            const detail = await api("ticket.brief", { id: ticket.record.id });
+            if (detail.ticket.revision !== ticket.revision) return;
+            ticket.record.depends = detail.ticket.record.depends || [];
+            changed ||= ticket.record.depends.length > 0;
+          } catch {
+            // Ticket detail can fill in dependencies when opened after a transient error.
+          }
+        }));
+      }
+    } finally {
+      if (dependenciesEpoch === epoch) dependenciesEpoch = null;
+      if (generation === epoch) {
+        if (changed) render();
+        else scheduleDependencies();
+      }
+    }
+  }, 0));
+}
+
 function render() {
   renderProjects();
   const hasProject = Boolean(state.projectId);
   $("welcome").hidden = hasProject;
   $("workbench").hidden = !hasProject;
   renderHeaderState();
+  renderCompleted();
+  renderWatches();
+  renderFindings();
+  scheduleDependencies();
 
   if (state.snapshot) {
     if (state.view === "kanban") renderKanban();
@@ -3508,6 +4088,7 @@ function readFileAsText(file) {
 function openCustomIconDialog(existingKey = null) {
   const isEdit = Boolean(existingKey && Object.hasOwn(state.customIcons, existingKey));
   const current = isEdit ? state.customIcons[existingKey] : null;
+  const keyExample = coreIcons ? "custom-deploy" : "custom.deploy";
   let sourceMode = current?.kind === "upload" ? "upload" : "preset";
   let selectedPreset = current && current.kind !== "upload" && isSafeIconSource(current.src)
     ? current.src
@@ -3521,9 +4102,9 @@ function openCustomIconDialog(existingKey = null) {
       {
         name: "icon_key",
         required: true,
-        label: "キー名（英数字と . - _ のみ）",
+        label: coreIcons ? "キー名（英数字と - _ のみ）" : "キー名（英数字と . - _ のみ）",
         value: isEdit ? existingKey : "",
-        placeholder: "例：custom.deploy",
+        placeholder: `例：${keyExample}`,
       },
       {
         name: "icon_label",
@@ -3536,6 +4117,7 @@ function openCustomIconDialog(existingKey = null) {
     async values => {
       const nextKey = String(values.icon_key || "").trim();
       const nextLabel = String(values.icon_label || "").trim().slice(0, 80);
+      if (coreIcons && nextKey.includes(".")) throw new Error("Coreのアイコンキーには英数字・ハイフン・アンダースコアを使用してください。");
       if (!isValidIconKey(nextKey)) {
         throw new Error("キー名は先頭英数字、英数字・ドット(.)・ハイフン(-)・アンダースコア(_)のみで64文字以内で指定してください。");
       }
@@ -3550,12 +4132,22 @@ function openCustomIconDialog(existingKey = null) {
       const chosenName = sourceMode === "upload"
         ? (uploadedName || (chosenSrc.startsWith("data:image/png") ? "upload.png" : "upload.svg"))
         : selectedPreset.split("/").pop();
-      if (!isSafeIconSource(chosenSrc)) {
+      if (!isSafeIconSource(chosenSrc) && !(coreIcons && isCoreIconSource(chosenSrc))) {
         throw new Error(sourceMode === "upload"
           ? "PNG または SVG ファイルを選択してください。"
           : "プリセット素材を選択してください。");
       }
 
+      if (coreIcons) {
+        const project = isEdit ? coreIcons.get(existingKey)?.project : state.projectId;
+        const scope = project ? { project } : {};
+        await api("icons.upsert", { ...scope, key: nextKey, label: nextLabel || nextKey, asset: await coreIconAsset(chosenSrc) });
+        if (isEdit && existingKey !== nextKey) await api("icons.delete", { ...scope, key: existingKey });
+        await loadCoreIcons(generation);
+        render();
+        showToast("カスタムアイコンを保存しました");
+        return;
+      }
       const nextIcons = { ...state.customIcons };
       if (isEdit && existingKey !== nextKey) {
         delete nextIcons[existingKey];
@@ -3707,6 +4299,15 @@ function openCustomIconDialog(existingKey = null) {
 function openDeleteCustomIconDialog(key) {
   if (!Object.hasOwn(state.customIcons, key)) return;
   openDialog("カスタムアイコンキーを削除", [], async () => {
+    if (coreIcons) {
+      const project = coreIcons.get(key)?.project;
+      await api("icons.delete", { ...(project ? { project } : {}), key });
+      await loadCoreIcons(generation);
+      state.filters.iconKeys = state.filters.iconKeys.filter(item => item !== key);
+      render();
+      showToast("カスタムアイコンを削除しました");
+      return;
+    }
     const nextIcons = { ...state.customIcons };
     delete nextIcons[key];
     state.customIcons = nextIcons;
@@ -3727,6 +4328,7 @@ function openDeleteCustomIconDialog(key) {
 function openNewTaskDialog() {
   const timeZone = state.timeZone;
   const oneShotOperation = crypto.randomUUID();
+  const newWorkers = new Map();
   const workerOptions = state.workers.map(worker => ({ value: worker.record.id, label: worker.record.name }));
   workerOptions.push({ value: "__new__", label: "新しい Worker を作成" });
   openDialog("Taskを追加", [
@@ -3743,20 +4345,23 @@ function openNewTaskDialog() {
     const deadline = parseDeadlineInput(values.deadline, timeZone);
     if (deadline) record.deadline = deadline;
     const params = { parent: state.projectId, record };
+    let worker = values.one_shot_worker;
+    if (values.one_shot && worker === "__new__") {
+      const name = requireText(values.one_shot_worker_name, "新しい Worker の名前");
+      if (!newWorkers.has(name)) {
+        const createdWorker = await api("worker.create", { record: { name } });
+        newWorkers.set(name, createdWorker.record.id);
+      }
+      worker = newWorkers.get(name);
+      await loadPeople();
+    }
     const created = values.one_shot
-      ? await api("task.create_one_shot", {
-          ...params,
-          operation: oneShotOperation,
-          ...(values.one_shot_worker === "__new__"
-            ? { worker_name: requireText(values.one_shot_worker_name, "新しい Worker の名前") }
-            : { worker_id: values.one_shot_worker }),
-        })
+      ? await api("task.create_one_shot", { ...params, operation: oneShotOperation, worker })
       : { task: await api("task.create", params) };
     clearError();
     state.taskId = created.task.record.id;
     state.ticketId = created.ticket?.record.id ?? null;
-    if (values.one_shot_worker === "__new__") await loadPeople();
-    await refresh(generation, "push");
+    await refreshAfterWrite("push");
     showToast(values.one_shot ? "OneShotを追加しました" : "Taskを追加しました");
   }, "追加", fields => {
     const oneShot = fields.querySelector('[name="one_shot"]');
@@ -3783,12 +4388,14 @@ function openEditTaskDialog(task) {
     { name: "title", required: true, label: "題名", value: recordTitle(rec), placeholder: "作業を識別する題名" },
     { name: "criteria", required: true, label: "完了条件（1行に1つ）", type: "textarea", value: (rec.criteria || []).join("\n") },
     { name: "deadline", label: `期限（空欄で解除・${TIME_ZONES[timeZone]}）`, type: "datetime-local", required: false, value: initialDeadline },
+    { name: "artifacts", label: "正式納品物（Artifact ID を1行に1件）", type: "textarea", value: (rec.artifacts || []).join("\n") },
   ], async values => {
     const title = requireText(values.title, "題名");
     const criteria = requireLines(values.criteria, "完了条件");
     const patch = {
       title,
       criteria,
+      artifacts: lines(values.artifacts),
     };
     if (values.deadline !== initialDeadline) {
       patch.deadline = parseDeadlineInput(values.deadline, timeZone);
@@ -4021,7 +4628,8 @@ function jobPlanFields() {
     { name: "job-icon", label: "アイコンキー", type: "icon-select", value: "job", options: allJobIconOptions(state.customIcons) },
     { name: "job-instructions", label: "手順（任意）", type: "textarea", required: false },
     { name: "job-criteria", required: true, label: "Jobの完了条件（1行に1つ）", type: "textarea" },
-    { name: "job-run", label: "Runを使う", type: "checkbox", required: false },
+    { name: "job-paths", label: "作業パス（1行に1件）", type: "textarea" },
+    { name: "job-resume", label: "再開位置" },
   ];
 }
 
@@ -4033,7 +4641,10 @@ function jobPlan(group, label) {
   };
   const instructions = get("instructions").value.trim();
   if (instructions) record.instructions = instructions;
-  if (get("run").checked) record.run = true;
+  const paths = lines(get("paths").value);
+  const resume = get("resume").value.trim();
+  if (paths.length) record.paths = paths;
+  if (resume) record.resume = resume;
   return { ...record, display: { icon: get("icon").value || "job" } };
 }
 
@@ -4155,7 +4766,7 @@ function openNewTicketDialog(preferredTaskId = null) {
 
   openDialog("Ticketを追加", [
     {
-      name: "task_id",
+      name: "task",
       required: true,
       label: "所属Task",
       type: "select",
@@ -4166,7 +4777,9 @@ function openNewTicketDialog(preferredTaskId = null) {
       })),
     },
     { name: "title", required: true, label: "題名", placeholder: "作業を識別する題名" },
-    { name: "resume", label: "再開条件（任意）", required: false, placeholder: "待機・保留から再開する条件" },
+    { name: "paths", label: "作業パス（1行に1件）", type: "textarea" },
+    { name: "permissions", label: "許可事項（1行に1件）", type: "textarea" },
+    { name: "noask", label: "通常の確認を省略する", type: "checkbox" },
   ], async (values, formEl) => {
     const ticketTitle = requireText(values.title, "Ticketの題名");
     const jobs = readJobPlans(formEl);
@@ -4183,19 +4796,23 @@ function openNewTicketDialog(preferredTaskId = null) {
 
     const depends = JSON.parse(values.depends_ids);
     const record = {
-      task_id: values.task_id,
-      worker_id: workerId,
+      task: values.task,
+      worker: workerId,
       title: ticketTitle,
       jobs,
     };
     if (depends.length) record.depends = depends;
-    if (values.resume?.trim()) record.resume = values.resume.trim();
+    const paths = lines(values.paths);
+    const permissions = lines(values.permissions);
+    if (paths.length) record.paths = paths;
+    if (permissions.length) record.permissions = permissions;
+    if (values.noask) record.noask = true;
     const params = { record };
     const ticket = await api("ticket.create", params);
     clearError();
-    state.taskId = values.task_id;
+    state.taskId = values.task;
     state.ticketId = ticket.record.id;
-    await refresh(generation, "push");
+    await refreshAfterWrite("push");
     showToast(createdWorker ? "Ticketを追加しました（Workerを自動作成）" : "Ticketを追加しました");
   }, "確定", container => {
     const assigneeBox = node("div", "assignee-box");
@@ -4231,7 +4848,7 @@ async function openEditTicketDialog(ticket) {
   const epoch = generation;
   let referenceOptions;
   try {
-    const { items } = await api("ticket.list");
+    const { items } = await api("ticket.list", lightweightBoard ? { summary: true } : {});
     referenceOptions = ticketPickerOptions(items.map(entry => entry.record));
   } catch (error) {
     if (error.name !== "AbortError") showError(error);
@@ -4243,14 +4860,6 @@ async function openEditTicketDialog(ticket) {
   const dependsChanged = ids => ids.length !== initialDepends.length
     || ids.some((id, index) => id !== initialDepends[index]);
   openDialog("Ticketを編集", [
-    { name: "resume", label: "再開条件（空欄で解除）", required: false, value: rec.resume || "" },
-    {
-      name: "artifacts",
-      label: "成果物",
-      type: "textarea",
-      required: false,
-      value: (rec.artifacts || []).join("\n"),
-    },
     { name: "reason", label: "先行Ticketの変更理由" },
   ], async values => {
     const nextDepends = JSON.parse(values.depends_ids);
@@ -4258,15 +4867,11 @@ async function openEditTicketDialog(ticket) {
       throw new Error("自分自身を先行Ticketに指定することはできません。");
     }
     const selectedRefs = JSON.parse(values.ref_ids);
-    const refs = initialRefs.filter(ref => selectedRefs.includes(ref.ticket_id));
+    const refs = initialRefs.filter(ref => selectedRefs.includes(ref.ticket));
     for (const ticketId of selectedRefs) {
-      if (!refs.some(ref => ref.ticket_id === ticketId)) refs.push({ ticket_id: ticketId });
+      if (!refs.some(ref => ref.ticket === ticketId)) refs.push({ ticket: ticketId });
     }
-    const patch = {
-      resume: values.resume.trim() || null,
-      refs,
-      artifacts: lines(values.artifacts),
-    };
+    const patch = { refs };
     const changed = dependsChanged(nextDepends);
     if (!ticket.started || changed) {
       patch.depends = nextDepends;
@@ -4294,7 +4899,7 @@ async function openEditTicketDialog(ticket) {
     fixedBox.after(depSec);
     const references = node("div", "field-label", "関連参照");
     references.append(buildMultiPicker({
-      name: "ref_ids", label: "関連チケット", initialIds: initialRefs.map(ref => ref.ticket_id),
+      name: "ref_ids", label: "関連チケット", initialIds: initialRefs.map(ref => ref.ticket),
       options: referenceOptions, excludeTicketId: rec.id,
       placeholder: "題名・チケット ID で検索",
     }));
@@ -4314,7 +4919,7 @@ function openTicketKnowledgeDialog(ticket) {
   const rec = ticket.record;
   const options = (state.snapshot?.knowledge || []).map(({ record }) => ({
     id: record.id,
-    title: lines(record.content)[0] || record.id,
+    title: lines(record.content || record.summary)[0] || record.id,
     searchText: record.content,
   }));
   openDialog("作業文脈のKnowledge", [], async values => {
@@ -4333,67 +4938,18 @@ function openTicketKnowledgeDialog(ticket) {
   });
 }
 
-function openTicketHandoffDialog(ticket, task) {
-  const ticketId = ticket.record.id;
-  const jobIds = new Set((ticket.record.jobs || []).map(job => job.id));
-  const handoffs = task.record.handoffs || (task.record.handoff ? [task.record.handoff] : []);
-  const entries = handoffs.map(handoff => ({
-    handoff,
-    owned: handoff.current_ticket_id === ticketId
-      || (!handoff.current_ticket_id && jobIds.has(handoff.current_job_id)),
-    addressed: (handoff.received_by_ticket_id || handoff.target_ticket_id) === ticketId,
-  }));
+function openTicketHandoffDialog(ticket) {
   openDialog("申し送りを編集", [
-    { name: "new_handoff", label: "新しい申し送り", type: "textarea" },
+    { name: "content", label: "申し送り（空欄で削除）", type: "textarea", value: ticket.record.handoff?.content || "" },
   ], async values => {
-    const next = [];
-    const removed = [];
-    for (const entry of entries) {
-      if (entry.removed) removed.push(entry.handoff);
-      if (!entry.owned || entry.removed) continue;
-      const handoff = { ...entry.handoff };
-      if (entry.input && entry.input.value !== (handoff.context || "")) {
-        const context = entry.input.value.trim();
-        if (context) handoff.context = context;
-        else delete handoff.context;
-      }
-      next.push(handoff);
+    const content = values.content.trim();
+    if (content || ticket.record.handoff) {
+      await perform(content ? "handoff.set" : "handoff.clear", {
+        id: ticket.record.id, revision: ticket.revision, ...(content ? { content } : {}),
+      });
     }
-    const context = values.new_handoff.trim();
-    if (context) next.push({ current_ticket_id: ticketId, context });
-    const patch = { handoffs: next };
-    await perform("task.update", {
-      id: task.record.id, revision: task.revision, ticket_id: ticketId, patch, removed_handoffs: removed,
-    });
     showToast("申し送りを更新しました");
-  }, "保存", fields => {
-    const list = node("div", "modal-row-list");
-    for (const entry of entries) {
-      if (!entry.owned && !entry.addressed) continue;
-      const handoff = entry.handoff;
-      const row = node("div", "job-plan");
-      if (entry.owned) {
-        const label = field({ label: "申し送り", type: "textarea", value: handoff.context || "" });
-        entry.input = label.querySelector("textarea");
-        row.append(label);
-      } else if (handoff.context) {
-        row.append(node("p", "detail-text", handoff.context));
-      }
-      for (const detail of [handoff.stop_position, ...(handoff.blockers || []), ...(handoff.notes || [])]) {
-        if (detail) row.append(node("p", "detail-text", detail));
-      }
-      const remove = node("button", "btn secondary sm", "解除");
-      remove.type = "button";
-      remove.onclick = () => {
-        entry.removed = true;
-        row.remove();
-        fields.querySelector('[name="new_handoff"]').focus();
-      };
-      row.append(remove);
-      list.append(row);
-    }
-    if (list.childElementCount) fields.prepend(list);
-  });
+  }, "保存");
 }
 
 function openDeleteTicketDialog(ticket) {
@@ -4411,54 +4967,78 @@ function openDeleteTicketDialog(ticket) {
 }
 
 /* --- Status & Run Dialogs --- */
-function createJobStatusButton(job, run) {
-  const resume = job.started ? "doing" : "todo";
+function createWorkStatusButton(work, run, kind = "Job") {
+  const resume = work.started ? "doing" : "todo";
   const targets = {
     todo: ["doing", "waiting", "paused", "blocked", "canceled"],
     doing: ["completed", "waiting", "paused", "blocked", "canceled"],
     waiting: [resume, "completed", "paused", "blocked", "canceled"],
     paused: [resume, "waiting", "blocked", "canceled"],
-    blocked: [resume, "waiting", "paused", "canceled"],
-  }[job.record.status] || [];
-  const available = targets.filter(status => status !== "completed" || (job.started && !run?.active));
+    blocked: ["blocked", resume, "waiting", "paused", "canceled"],
+  }[work.record.status] || [];
+  const available = targets.filter(status => kind === "Ticket"
+    ? !["completed", "canceled"].includes(status)
+    : status !== "completed" || (work.started && !run?.active));
   if (!available.length) return null;
 
-  const button = node("button", "btn secondary sm", "Jobの状態を変更");
+  const button = node("button", "btn secondary sm", `${kind}の状態を変更`);
   button.type = "button";
   button.disabled = isReadOnly();
   if (button.disabled) button.title = READ_ONLY_TIP;
-  button.onclick = () => openJobStatusDialog(job, available);
+  button.onclick = () => openWorkStatusDialog(work, available, kind);
   return button;
 }
 
-function openJobStatusDialog(job, statuses) {
-  const source = job.record.status;
+function completionValues(values) {
+  const result = values.result.trim();
+  const evidence = lines(values.evidence).map(uri => {
+    if (/^art-/.test(uri)) return uri;
+    return { title: uri, kind: /^https?:\/\//i.test(uri) ? "url" : "file", uri, summary: uri };
+  });
+  return { ...(result ? { result } : {}), ...(evidence.length ? { evidence } : {}) };
+}
+
+function openWorkStatusDialog(work, statuses, kind) {
+  const source = work.record.status;
   const mustResolve = status => (["waiting", "paused", "blocked"].includes(source)
     && ["todo", "doing", "completed"].includes(status)) || (source === "blocked" && status === "waiting");
-  openDialog("Jobの状態を変更", [
+  openDialog(`${kind}の状態を変更`, [
     { name: "status", required: true, label: "変更後の状態", type: "select", options: statuses.map(value => ({
       value,
       label: mustResolve(value) ? `制約を解除して${STATUS_LABELS[value]}にする` : STATUS_LABELS[value],
     })) },
-    { name: "reason", label: "中止理由", type: "textarea" },
+    { name: "block", label: "ブロック分類", type: "select", value: work.record.block || "",
+      options: [{ value: "", label: "分類を選択" }, ...BLOCK_CATEGORIES.map(value => ({ value, label: value }))] },
+    { name: "reason", label: "理由", type: "textarea" },
+    ...(kind === "Job" ? [
+      { name: "resume", label: "再開位置" },
+      { name: "result", label: "結果", type: "textarea" },
+      { name: "evidence", label: "確認証拠（Artifact ID または URI を1行に1件）", type: "textarea" },
+    ] : []),
   ], async values => {
-    const status = values.status;
-    const params = {
-      id: job.record.id,
-      revision: job.revision,
-      status,
-    };
+    const { status } = values;
+    const params = { id: work.record.id, revision: work.revision, status };
     if (source === "paused" && status !== "canceled") params.release = true;
     if (mustResolve(status)) params.resolved = true;
+    if (status === "blocked") params.block = values.block;
     if (status === "canceled") params.reason = requireText(values.reason, "中止理由");
+    else if (status === "blocked" && values.reason.trim()) params.reason = values.reason.trim();
+    if (kind === "Job" && values.resume.trim()) params.resume = values.resume.trim();
+    if (status === "completed") Object.assign(params, completionValues(values));
     await perform("status.set", params);
-    showToast("Jobの状態を更新しました");
+    showToast(`${kind}の状態を更新しました`);
   }, "確定", fields => {
     const select = fields.querySelector('[name="status"]');
     const reason = fields.querySelector('[name="reason"]');
+    const block = fields.querySelector('[name="block"]');
     const updateFields = () => {
+      block.required = select.value === "blocked";
+      block.closest("label").hidden = !block.required;
       reason.required = select.value === "canceled";
-      reason.closest("label").hidden = !reason.required;
+      reason.closest("label").hidden = !reason.required && !block.required;
+      for (const input of fields.querySelectorAll('[name="result"], [name="evidence"]')) {
+        input.closest("label").hidden = select.value !== "completed";
+      }
     };
     select.onchange = updateFields;
     updateFields();
@@ -4496,7 +5076,7 @@ async function startRunFlow(liveDetail, ticketId, triggerBtn) {
     showToast("Runを開始しました");
   } catch (error) {
     showError(error);
-    await refresh(generation, "replace").catch(() => {});
+    await refreshAfterWrite().catch(() => {});
   } finally {
     triggerBtn.disabled = false;
   }
@@ -4521,14 +5101,13 @@ function openFinishRunDialog(run, ticketId) {
 
 function openCancelTicketDialog(ticket) {
   openDialog("中止", [
-    { name: "cancel_reason", required: true, label: "中止理由", type: "textarea" },
+    { name: "reason", required: true, label: "中止理由", type: "textarea" },
   ], async values => {
-    const reason = requireText(values.cancel_reason, "中止理由");
+    const reason = requireText(values.reason, "中止理由");
     await perform("status.set", {
       id: ticket.record.id,
       revision: ticket.revision,
       status: "canceled",
-      cancel_reason: reason,
       reason,
     });
     showToast("中止しました");
@@ -4543,7 +5122,7 @@ function openCreateKnowledgeDialog(supersedingEntry = null) {
   ], async values => {
     const content = requireText(values.content, "内容");
     const record = { content };
-    if (supersedingEntry) record.supersedes = supersedingEntry.record.id;
+    if (supersedingEntry) record.prev = supersedingEntry.record.id;
     const created = await perform("knowledge.create", {
       parent: state.projectId,
       record,
@@ -4587,7 +5166,7 @@ function openRetireKnowledgeDialog(entry) {
     const updated = await perform("knowledge.update", {
       id: entry.record.id,
       revision: entry.revision,
-      patch: { status: "supersed" },
+      patch: { status: "replaced" },
       reason: requireText(values.reason, "過去にする理由"),
     });
     state.knowledgeCache.set(entry.record.id, updated);
@@ -4671,6 +5250,18 @@ $("manage-people").onclick = () => openPeoplePanel();
 $("open-knowledge").onclick = () => {
   if (!state.projectId) return;
   openPanelModal("knowledge");
+};
+$("open-watches").onclick = openWatches;
+$("open-findings").onclick = () => {
+  $("findings-dialog").showModal();
+  renderFindings();
+};
+$("completed-tasks").ontoggle = () => {
+  const open = $("completed-tasks").open;
+  if (open === completed.open) return;
+  completed.open = open;
+  if (open && !completed.items) readCompleted(false);
+  else renderCompleted();
 };
 $("open-settings").onclick = () => openPanelModal("settings");
 

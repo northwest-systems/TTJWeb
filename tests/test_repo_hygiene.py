@@ -164,7 +164,7 @@ class RepoHygieneTests(unittest.TestCase):
             "sample-token",
             "http://127.0.0.1:8878",
             "0.0.0.0",
-            "TTJ/1.1.0",
+            "TTJ/2.0.0",
             "https://example.com/",
         ])
         self.assertEqual(scan_text("sample.txt", clean_sample), [])

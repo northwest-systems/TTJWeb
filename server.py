@@ -22,7 +22,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from artifact_preview import PreviewError, preview
+
 READ = {
+    "project.board", "project.get", "task.get", "task.list",
+    "ticket.brief", "ticket.get", "job.get", "job.list",
+    "run.list", "timeline.list", "watch.list", "icons.list",
+    "artifact.get", "artifact.list", "finding.get", "finding.list",
     "project.list",
     "project.snapshot",
     "ticket.list",
@@ -30,7 +36,7 @@ READ = {
     "worker.list",
     "knowledge.get",
     "knowledge.list",
-    "events.wait",
+    "events.wait", "events.list",
 }
 EDIT = {
     "project.create",
@@ -52,11 +58,15 @@ EDIT = {
     "knowledge.update",
     "knowledge.delete",
     "status.set",
+    "handoff.set",
+    "handoff.clear",
+    "icons.upsert",
+    "icons.delete",
 }
-EXECUTE = {"run.start", "run.finish"}
+EXECUTE = {"run.start", "run.wait", "run.finish"}
 WRITE = EDIT | EXECUTE
 LEGACY_PROTOCOL = "TTJ/1.0.0"
-CURRENT_PROTOCOL = "TTJ/1.2.0"
+CURRENT_PROTOCOL = "TTJ/2.0.0"
 READ_ONLY_PROTOCOLS = {LEGACY_PROTOCOL, "TTJ/1.1.0"}
 LEGACY_READ = {"project.list", "project.snapshot", "knowledge.get", "knowledge.list", "events.wait"}
 HTML_ROUTES = {"/", "/tree", "/kanban", "/list", "/timeline", "/settings"}
@@ -78,6 +88,8 @@ STATIC = {
     "/timeline": ("index.html", "text/html"),
     "/settings": ("index.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
+    "/rich-content.mjs": ("rich-content.mjs", "text/javascript"),
+    "/board-data.mjs": ("board-data.mjs", "text/javascript"),
     "/view-model.mjs": ("view-model.mjs", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
     "/favicon.ico": ("assets/app-icon.png", "image/x-icon"),
@@ -357,8 +369,8 @@ class CoreClient:
 
     def check(self):
         methods = {entry["name"] for entry in self.invoke("rpc.discover", {})["methods"]}
-        if not {"worker.list", "ticket.snapshot"} <= methods:
-            raise CoreError("TTJ 1.2.0 対応版のTTJCoreが必要です。--coreと--homeを確認してください。")
+        if not {"worker.list", "ticket.brief", "project.board"} <= methods:
+            raise CoreError("TTJ 2.0.0 対応版のTTJCoreが必要です。--coreと--homeを確認してください。")
 
     def legacy_ticket_snapshot(self, ticket_id):
         ticket = self.invoke("ticket.get", {"id": ticket_id})
@@ -403,7 +415,7 @@ class CoreClient:
                     raise CoreError("対象のTicketが必要です。", -32602)
                 return self.legacy_ticket_snapshot(ticket_id)
             if method not in LEGACY_READ:
-                raise CoreError("この操作は読み取り専用の接続先では利用できません。", -32601)
+                raise CoreError("Method not found", -32601)
         if method in READ:
             return self.invoke(method, params)
         reason = params.get("reason")
@@ -412,10 +424,10 @@ class CoreClient:
         else:
             params["reason"] = reason.strip()
         if method in EXECUTE:
-            ticket_id = params.pop("ticket_id", None)
+            ticket_id = params.pop("ticket", None)
             if not isinstance(ticket_id, str) or not ticket_id:
                 raise CoreError("実行対象のTicketが必要です。", -32602)
-            snapshot = self.invoke("ticket.snapshot", {"id": ticket_id})
+            snapshot = self.invoke("ticket.brief", {"id": ticket_id})
             ticket = snapshot["ticket"]["record"]
             job, run = snapshot["job"], snapshot["run"]
             if method == "run.start":
@@ -424,12 +436,10 @@ class CoreClient:
                 valid = run and run["active"] and params.get("id") == run["record"]["id"]
             if not valid:
                 raise CoreError("対象のJob・Runが変わっています。最新の状態を確認してください。", -32009)
-            params["actor"] = [ticket["worker_id"]]
+            params["actor"] = [ticket["worker"]]
         else:
             scoped = None
-            if method == "task.update" and "ticket_id" in params:
-                scoped = params["ticket_id"]
-            elif method == "ticket.update":
+            if method in {"ticket.update", "handoff.set", "handoff.clear"}:
                 scoped = params.get("id")
             elif method == "job.create":
                 scoped = params.get("parent")
@@ -438,8 +448,8 @@ class CoreClient:
             if scoped is None:
                 params["actor"] = [self.actor]
             else:
-                snapshot = self.invoke("ticket.snapshot", {"id": scoped})
-                params["actor"] = [snapshot["ticket"]["record"]["worker_id"]]
+                snapshot = self.invoke("ticket.brief", {"id": scoped})
+                params["actor"] = [snapshot["ticket"]["record"]["worker"]]
         return self.invoke(method, params)
 
 
@@ -470,7 +480,10 @@ def load_profiles(path):
     return profiles
 
 
-def make_handler(client=None, *, allow_hosts=(), auth_token=None, read_only=False, profiles=None):
+def make_handler(client=None, *, allow_hosts=(), auth_token=None, read_only=False, profiles=None, artifact_roots=()):
+    roots = tuple(Path(root).resolve(strict=True) for root in artifact_roots)
+    if any(not root.is_dir() for root in roots):
+        raise ValueError("成果物の許可ルートにはフォルダを指定してください。")
     normalized_allow_hosts = normalize_allow_hosts(allow_hosts)
     allow_hosts_set = set(normalized_allow_hosts)
     configured_token = auth_token if isinstance(auth_token, str) and auth_token else None
@@ -484,6 +497,12 @@ def make_handler(client=None, *, allow_hosts=(), auth_token=None, read_only=Fals
     )
 
     class Handler(BaseHTTPRequestHandler):
+        def log_request(self, code="-", size="-"):
+            if self.path.partition("?")[0] in {"/api/artifact-preview", "/api/artifact/preview"}:
+                self.log_message('"%s /api/artifact-preview %s" %s %s', self.command, self.request_version, code, size)
+            else:
+                super().log_request(code, size)
+
         def send(self, status, body, content_type="application/json", cache_control="no-store", extra_headers=None):
             if not isinstance(body, bytes):
                 body = json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -621,6 +640,19 @@ def make_handler(client=None, *, allow_hosts=(), auth_token=None, read_only=Fals
                     self.send(404, {"error": "接続先が登録されていません。"})
                     return
                 self.send(200, self.meta_payload(profile_id, target))
+            elif path in {"/api/artifact-preview", "/api/artifact/preview"}:
+                query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                uris = query.get("uri", query.get("path", []))
+                kinds = query.get("kind", [""])
+                if len(uris) != 1 or len(kinds) != 1:
+                    self.send(400, {"error": "成果物のパスを1件指定してください。"})
+                    return
+                try:
+                    self.send(200, preview(uris[0], roots, kind=kinds[0]))
+                except PreviewError as error:
+                    self.send(error.status, {"error": str(error)})
+                except ValueError:
+                    self.send(400, {"error": "成果物のパスが不正です。"})
             elif path in STATIC:
                 filename, content_type = STATIC[path]
                 data = (Path(__file__).parent / "static" / filename).read_bytes()
@@ -787,7 +819,7 @@ def main():
         description="TTJCoreのローカルWeb UI",
         epilog="端末ブラウザで開くには python server.py terminal --help を参照してください。",
     )
-    parser.add_argument("--core", default="ttjcore", help="TTJ 1.2.0 対応のttjcore実行ファイル")
+    parser.add_argument("--core", default="ttjcore", help="TTJ 2.0.0 対応のttjcore実行ファイル")
     parser.add_argument("--home", help="TTJCoreのprofile")
     parser.add_argument("--actor", default="ttjweb", help="操作履歴に記録する主体名")
     parser.add_argument("--profiles", help="接続先のJSON設定ファイル。先頭のプロファイルが既定")
@@ -807,6 +839,10 @@ def main():
         "--read-only",
         action="store_true",
         help="読み取り専用モード（WRITE系RPCを403で拒否）",
+    )
+    parser.add_argument(
+        "--artifact-root", action="append", default=[], metavar="DIR",
+        help="成果物プレビューを許可するフォルダ（複数回指定可）",
     )
     args = parser.parse_args()
     client = None
@@ -829,7 +865,11 @@ def main():
         auth_token = None
     read_only = bool(args.read_only or os.environ.get("TTJWEB_READ_ONLY", "").strip().lower() in {"1", "true", "yes"})
 
-    handler = make_handler(client, allow_hosts=allow_hosts, auth_token=auth_token, read_only=read_only, profiles=profiles)
+    try:
+        handler = make_handler(client, allow_hosts=allow_hosts, auth_token=auth_token,
+                               read_only=read_only, profiles=profiles, artifact_roots=args.artifact_root)
+    except (OSError, ValueError):
+        parser.error("成果物プレビューの許可ルートには実在するフォルダを指定してください。")
     server = ThreadingHTTPServer(("127.0.0.1", args.port), handler)
     flags = []
     if allow_hosts:

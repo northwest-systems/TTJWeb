@@ -115,6 +115,8 @@
       <button id="theme-toggle" type="button" class="tool-btn" aria-label="テーマを切替" title="ダークテーマへ切替">
         <span id="theme-icon" class="svg-icon" style="--icon-url:url('/icons/moon.svg')"></span>
       </button>
+      <button id="open-findings" type="button" class="btn secondary sm" hidden>報告（Findings）</button>
+      <button id="open-watches" type="button" class="btn secondary sm" hidden>監視中（Watches）</button>
       <button id="open-settings" type="button" class="tool-btn" aria-label="設定を開く" title="設定">
         <span class="svg-icon" style="--icon-url:url('/icons/settings.svg')"></span>
       </button>
@@ -184,6 +186,12 @@
   </section>
 
   <main id="workbench" class="main-stage" hidden>
+    <div class="board-tools">
+      <details id="completed-tasks" hidden>
+        <summary id="completed-toggle">完了・中止のTask</summary>
+        <div id="completed-body"></div>
+      </details>
+    </div>
     <div id="view-content" class="view-stage"></div>
   </main>
 
@@ -298,5 +306,38 @@
 </dialog>
 
 <div id="toast" class="toast" popover="manual" role="status" aria-live="polite" hidden></div>
+  <dialog id="artifact-preview" class="detail-modal" aria-labelledby="artifact-title">
+    <div class="modal-shell">
+      <header class="modal-topbar">
+        <div class="modal-title-wrap">
+          <h2 id="artifact-title" class="modal-title">成果物</h2>
+          <div id="artifact-path" class="artifact-path"></div>
+        </div>
+        <div class="modal-topbar-right">
+          <button type="button" id="artifact-copy" class="btn secondary sm">パスをコピー</button>
+          <form method="dialog"><button class="btn secondary sm">閉じる</button></form>
+        </div>
+      </header>
+      <div id="artifact-preview-content"></div>
+    </div>
+  </dialog>
+  <dialog id="watches-dialog" class="detail-modal" aria-labelledby="watches-title">
+    <div class="modal-shell">
+      <header class="modal-topbar">
+        <h2 id="watches-title" class="modal-title">監視中（Watches）</h2>
+        <form method="dialog"><button class="btn secondary sm">閉じる</button></form>
+      </header>
+      <div id="watches-body" class="modal-body"></div>
+    </div>
+  </dialog>
+  <dialog id="findings-dialog" class="detail-modal" aria-labelledby="findings-title">
+    <div class="modal-shell">
+      <header class="modal-topbar">
+        <h2 id="findings-title" class="modal-title">報告（Findings）</h2>
+        <form method="dialog"><button class="btn secondary sm">閉じる</button></form>
+      </header>
+      <div id="findings-body" class="modal-body"></div>
+    </div>
+  </dialog>
 </body>
 </html>
