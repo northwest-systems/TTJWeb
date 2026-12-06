@@ -15,14 +15,14 @@ class FakeCore(CoreClient):
         super().__init__("ttjcore", "~/sample/path/sample.profile", "trusted-owner")
         self.calls = []
         self.snapshot = {
-            "ticket": {"record": {"worker_id": "wkr-abcdef-1"}},
+            "ticket": {"record": {"worker": "wkr-abcdef-1"}},
             "job": {"record": {"id": "job-abcdef-1"}},
             "run": {"active": True, "record": {"id": "run-abcdef-1"}},
         }
 
     def invoke(self, method, params):
         self.calls.append((method, copy.deepcopy(params)))
-        return copy.deepcopy(self.snapshot) if method == "ticket.snapshot" else {"ok": True}
+        return copy.deepcopy(self.snapshot) if method == "ticket.brief" else {"ok": True}
 
 
 class TerminalBrowserTests(unittest.TestCase):
@@ -63,33 +63,33 @@ class AuthorityTests(unittest.TestCase):
         self.assertNotIn("mode", self.core.calls[-1][1])
 
     def test_handoff_uses_the_ticket_worker(self):
-        self.core.request("task.update", {
-            "id": "tsk-abcdef-1", "ticket_id": "tkt-abcdef-1", "revision": 1,
-            "patch": {"handoffs": [{"context": "Continue here"}]}, "actor": ["forged"],
-        })
-        self.assertEqual(self.core.calls[0], ("ticket.snapshot", {"id": "tkt-abcdef-1"}))
-        params = self.core.calls[-1][1]
-        self.assertEqual(params["actor"], ["wkr-abcdef-1"])
-        self.assertEqual(params["ticket_id"], "tkt-abcdef-1")
-        self.assertNotIn("mode", params)
+        for method, fields in [("handoff.set", {"content": "Continue here"}), ("handoff.clear", {})]:
+            self.core.calls.clear()
+            self.core.request(method, {
+                "id": "tkt-abcdef-1", "revision": 1, **fields, "actor": ["forged"],
+            })
+            self.assertEqual(self.core.calls, [
+                ("ticket.brief", {"id": "tkt-abcdef-1"}),
+                (method, {"id": "tkt-abcdef-1", "revision": 1, **fields, "actor": ["wkr-abcdef-1"]}),
+            ])
 
     def test_execution_identity_comes_from_current_ticket(self):
         self.core.request("run.finish", {
-            "ticket_id": "tkt-abcdef-1", "id": "run-abcdef-1", "revision": 3,
+            "ticket": "tkt-abcdef-1", "id": "run-abcdef-1", "revision": 3,
             "result": "succeeded", "actor": ["forged"], "mode": "management",
         })
         params = self.core.calls[-1][1]
         self.assertEqual(params["actor"], ["wkr-abcdef-1"])
         self.assertNotIn("mode", params)
-        self.assertNotIn("ticket_id", params)
+        self.assertNotIn("ticket", params)
 
     def test_old_or_unrelated_run_does_not_reach_write(self):
         for active, run_id in [(True, "run-abcdef-99"), (False, "run-abcdef-1")]:
             self.core.calls.clear()
             self.core.snapshot["run"]["active"] = active
             with self.assertRaises(CoreError):
-                self.core.request("run.finish", {"ticket_id": "tkt-abcdef-1", "id": run_id})
-            self.assertEqual([method for method, _ in self.core.calls], ["ticket.snapshot"])
+                self.core.request("run.finish", {"ticket": "tkt-abcdef-1", "id": run_id})
+            self.assertEqual([method for method, _ in self.core.calls], ["ticket.brief"])
 
     def test_unknown_method_is_not_forwarded(self):
         for blocked in ["document.import", "job.delete", "run.delete", "session.create", "session.list", "run.progress", "unknown.method"]:
@@ -129,7 +129,7 @@ class AuthorityTests(unittest.TestCase):
             self.core.request("task.update", {"id": "tsk-abcdef-1", "revision": 1, "patch": {}, "reason": raw_reason})
             self.assertNotIn("reason", self.core.calls[-1][1])
         self.core.calls.clear()
-        self.core.request("run.finish", {"ticket_id": "tkt-abcdef-1", "id": "run-abcdef-1", "revision": 2, "result": "succeeded", "reason": "   "})
+        self.core.request("run.finish", {"ticket": "tkt-abcdef-1", "id": "run-abcdef-1", "revision": 2, "result": "succeeded", "reason": "   "})
         self.assertNotIn("reason", self.core.calls[-1][1])
 
     def test_knowledge_read_methods_are_whitelisted_and_strip_actor_mode(self):
