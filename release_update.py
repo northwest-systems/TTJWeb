@@ -6,6 +6,7 @@ import os
 import re
 import runpy
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -110,6 +111,37 @@ def core_command(executable, home, command):
     return [str(executable), *(["--home", home] if home else []), command]
 
 
+def remove_tree(path):
+    def clear_readonly(func, target, _exc):
+        os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+        func(target)
+
+    if Path(path).exists():
+        shutil.rmtree(path, onerror=clear_readonly)
+
+
+def stop_installed_core(root, home):
+    previous = installed_release(root)
+    if previous is None:
+        return None, False
+    executable = previous / "web" / CORE_BINARY
+    if not executable.is_file():
+        return None, False
+    stopped = subprocess.run(
+        core_command(executable, home, "stop"),
+        check=False, capture_output=True, text=True, encoding="utf-8",
+    )
+    if stopped.returncode != 0:
+        return executable, False
+    try:
+        payload = json.loads(stopped.stdout or "{}")
+    except json.JSONDecodeError:
+        payload = {}
+    result = payload.get("result")
+    was_running = bool(result.get("stopping") if isinstance(result, dict) else payload.get("stopping"))
+    return executable, was_running
+
+
 def update(root, home):
     with update_lock(root):
         releases = root / "releases"
@@ -118,10 +150,16 @@ def update(root, home):
         web = stage / "web"
         pointer = root / "pending"
         migration_complete = False
+        previous_core = None
+        stopped_previous = False
         try:
-            with tempfile.TemporaryDirectory(prefix="ttjweb-core-") as source:
-                web_tag, core_tag = prepare_release(web, Path(source) / "core", root / "build")
+            source = Path(tempfile.mkdtemp(prefix="ttjweb-core-"))
+            try:
+                web_tag, core_tag = prepare_release(web, source / "core", root / "build")
+            finally:
+                remove_tree(source)
             pointer.write_text(stage.name + "\n", encoding="utf-8")
+            previous_core, stopped_previous = stop_installed_core(root, home)
             executable = web / CORE_BINARY
             migration = subprocess.run(
                 core_command(executable, home, "migrate"), check=True, capture_output=True, text=True,
@@ -130,7 +168,7 @@ def update(root, home):
             migration_complete = True
             result = json.loads(migration.stdout)
             pointer.replace(root / "current")
-            if result.get("was_running"):
+            if result.get("was_running") or stopped_previous:
                 subprocess.run(core_command(executable, home, "ensure"), check=True)
             status = "移行しました" if result.get("migrated") else "移行は不要でした"
             print(f"TTJWeb {web_tag}、TTJCore {core_tag} に更新しました。DB は{status}。")
@@ -141,7 +179,12 @@ def update(root, home):
         finally:
             if not migration_complete:
                 pointer.unlink(missing_ok=True)
-                shutil.rmtree(stage)
+                remove_tree(stage)
+                if stopped_previous and previous_core is not None:
+                    subprocess.run(
+                        core_command(previous_core, home, "ensure"),
+                        check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    )
 
 
 def serve(root, argv):
