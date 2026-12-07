@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from urllib.error import HTTPError
@@ -111,13 +112,45 @@ def core_command(executable, home, command):
     return [str(executable), *(["--home", home] if home else []), command]
 
 
-def remove_tree(path):
+def remove_tree(path, *, retries=3, delay=0.05):
+    target_root = Path(path)
+    if not target_root.exists():
+        return
+
     def clear_readonly(func, target, _exc):
-        os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+        for candidate in (Path(target), Path(target).parent):
+            try:
+                mode = candidate.stat().st_mode
+                os.chmod(candidate, mode | stat.S_IWRITE | stat.S_IREAD)
+            except OSError:
+                pass
         func(target)
 
-    if Path(path).exists():
-        shutil.rmtree(path, onerror=clear_readonly)
+    handler = {"onexc": clear_readonly} if sys.version_info >= (3, 12) else {"onerror": clear_readonly}
+    for attempt in range(retries + 1):
+        try:
+            shutil.rmtree(target_root, **handler)
+            return
+        except PermissionError:
+            if attempt >= retries:
+                raise
+            time.sleep(delay * (attempt + 1))
+
+
+def cleanup_tree(path, label):
+    try:
+        remove_tree(path)
+    except OSError as error:
+        print(
+            f"ttjweb: 警告: {label}を削除できませんでした。手動で削除してください: {path} ({error})",
+            file=sys.stderr,
+        )
+
+
+def replace_process(command):
+    if os.name == "nt":
+        return subprocess.run(command, check=False).returncode
+    os.execv(command[0], command)
 
 
 def stop_installed_core(root, home):
@@ -157,7 +190,7 @@ def update(root, home):
             try:
                 web_tag, core_tag = prepare_release(web, source / "core", root / "build")
             finally:
-                remove_tree(source)
+                cleanup_tree(source, "一時ディレクトリ")
             pointer.write_text(stage.name + "\n", encoding="utf-8")
             previous_core, stopped_previous = stop_installed_core(root, home)
             executable = web / CORE_BINARY
@@ -179,7 +212,7 @@ def update(root, home):
         finally:
             if not migration_complete:
                 pointer.unlink(missing_ok=True)
-                remove_tree(stage)
+                cleanup_tree(stage, "途中のリリース")
                 if stopped_previous and previous_core is not None:
                     subprocess.run(
                         core_command(previous_core, home, "ensure"),
@@ -199,7 +232,7 @@ def serve(root, argv):
     command = server_command(web, executable, args.home, rest)
     if "-h" not in rest and "--help" not in rest:
         subprocess.run(core_command(executable, args.home, "ensure"), check=True, stdout=subprocess.DEVNULL)
-    os.execv(sys.executable, command)
+    return replace_process(command)
 
 
 def server_command(web, executable, home, options):
@@ -292,7 +325,7 @@ def main(argv, launcher):
         if selected:
             active = selected / "web" / "ttjweb"
             if launcher.resolve() != active.resolve():
-                os.execv(sys.executable, [sys.executable, str(active), *argv])
+                return replace_process([sys.executable, str(active), *argv])
         if mode == "update":
             parser = argparse.ArgumentParser(prog="ttjweb update", description="公開リリースに更新して Core の DB を移行する")
             parser.add_argument("--home", help="移行する TTJCore プロファイル")
