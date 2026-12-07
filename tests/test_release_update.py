@@ -2,9 +2,10 @@ import io
 import os
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -129,3 +130,104 @@ class ReleaseUpdateTests(unittest.TestCase):
             [(Path(call.args[0][0]), call.args[0][-1]) for call in commands.call_args_list],
             [(previous, "stop"), (self.stage / "web" / release_update.CORE_BINARY, "migrate"), (previous, "ensure")],
         )
+
+    def test_cleanup_failure_warns_with_stage_path_and_preserves_migration_error(self):
+        previous = self.create_previous_core()
+
+        def run(command, **options):
+            executable, _selector, _home, action = command
+            if action == "stop":
+                return subprocess.CompletedProcess(
+                    command, 0, stdout='{"protocol":"TTJ/1.2.0","result":{"stopping":true}}',
+                )
+            if action == "migrate":
+                raise subprocess.CalledProcessError(
+                    1, command, stderr="Cannot migrate ssn-3askdbpf-1: Unknown record kind",
+                )
+            self.assertEqual(action, "ensure")
+            self.assertEqual(Path(executable), previous)
+            return subprocess.CompletedProcess(command, 0)
+
+        def fail_stage_removal(path, **kwargs):
+            if Path(path) == self.stage:
+                raise PermissionError("[WinError 5] アクセスが拒否されました。")
+            release_update.shutil.rmtree(path)
+
+        stderr = io.StringIO()
+        with (
+            patch("release_update.subprocess.run", side_effect=run) as commands,
+            patch("release_update.remove_tree", side_effect=fail_stage_removal),
+            redirect_stderr(stderr),
+            self.assertRaisesRegex(ValueError, "Cannot migrate ssn-3askdbpf-1: Unknown record kind"),
+        ):
+            release_update.update(self.root, self.home)
+        self.assertEqual(self.current.read_text(encoding="utf-8"), "release-existing\n")
+        self.assertIn(str(self.stage), stderr.getvalue())
+        self.assertIn("警告", stderr.getvalue())
+        self.assertEqual(
+            [(Path(call.args[0][0]), call.args[0][-1]) for call in commands.call_args_list],
+            [(previous, "stop"), (self.stage / "web" / release_update.CORE_BINARY, "migrate"), (previous, "ensure")],
+        )
+
+    def test_main_returns_nonzero_when_update_and_cleanup_fail(self):
+        active = self.root / "releases" / "release-existing" / "web" / "ttjweb"
+        active.parent.mkdir(parents=True, exist_ok=True)
+        active.write_text("", encoding="utf-8")
+        failure = subprocess.CalledProcessError(1, ["ttjcore", "migrate"], stderr="migrate boom")
+
+        def fail_stage_removal(path, **kwargs):
+            if Path(path) == self.stage:
+                raise PermissionError("locked pack.idx")
+            release_update.shutil.rmtree(path)
+
+        stderr = io.StringIO()
+        with (
+            patch("release_update.installation", return_value=self.root),
+            patch("release_update.subprocess.run", side_effect=failure),
+            patch("release_update.remove_tree", side_effect=fail_stage_removal),
+            redirect_stderr(stderr),
+        ):
+            code = release_update.main(["update", "--home", self.home], active)
+        self.assertEqual(code, 1)
+        output = stderr.getvalue()
+        self.assertIn("migrate boom", output)
+        self.assertIn(str(self.stage), output)
+
+    def test_main_delegation_propagates_child_exit_code_on_windows(self):
+        active = self.root / "releases" / "release-existing" / "web" / "ttjweb"
+        active.parent.mkdir(parents=True, exist_ok=True)
+        active.write_text("", encoding="utf-8")
+        launcher = self.root / "other-launcher" / "ttjweb"
+        launcher.parent.mkdir(parents=True, exist_ok=True)
+        launcher.write_text("", encoding="utf-8")
+
+        with (
+            patch("release_update.installation", return_value=self.root),
+            patch("release_update.os.name", "nt"),
+            patch("release_update.os.execv", side_effect=AssertionError("os.execv must not be used on Windows")),
+            patch(
+                "release_update.subprocess.run",
+                return_value=subprocess.CompletedProcess([sys.executable, str(active), "update"], 1),
+            ) as delegated,
+        ):
+            code = release_update.main(["update"], launcher)
+        self.assertEqual(code, 1)
+        delegated.assert_called_once_with([sys.executable, str(active), "update"], check=False)
+
+    def test_remove_tree_retries_transient_permission_error(self):
+        target = self.root / "transient"
+        target.mkdir()
+        attempts = 0
+        real_rmtree = release_update.shutil.rmtree
+
+        def flaky_rmtree(path, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise PermissionError("temporary lock")
+            return real_rmtree(path, **kwargs)
+
+        with patch("release_update.shutil.rmtree", side_effect=flaky_rmtree):
+            release_update.remove_tree(target, retries=2, delay=0)
+        self.assertEqual(attempts, 2)
+        self.assertFalse(target.exists())
