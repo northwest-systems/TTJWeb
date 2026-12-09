@@ -691,7 +691,7 @@ class RemoteAccessAndAuthTests(unittest.TestCase):
         self.assertEqual(json.loads(data)["result"], {"ok": True})
 
         # WRITE blocked with 403
-        for write_method in ["project.create", "status.set", "run.finish"]:
+        for write_method in ["project.create", "status.set", "run.finish", "context.set"]:
             status, _, _ = self._raw_request(
                 port,
                 "POST",
@@ -702,6 +702,53 @@ class RemoteAccessAndAuthTests(unittest.TestCase):
             self.assertEqual(status, 403, write_method)
 
         self.assertEqual([m for m, _ in core.calls], ["project.list"])
+
+    def test_context_rpc_whitelist_permissions_and_profile_routing(self):
+        core = FakeCore()
+        core.request("context.get", {"actor": ["forged"], "mode": "management"})
+        self.assertEqual(core.calls[-1], ("context.get", {}))
+
+        core.request("context.transition", {"id": "job-abcdef-1", "actor": ["forged"]})
+        self.assertEqual(core.calls[-1], ("context.transition", {"id": "job-abcdef-1"}))
+
+        core.request("context.resume", {"id": "tkt-abcdef-1", "actor": ["forged"]})
+        self.assertEqual(core.calls[-1], ("context.resume", {"id": "tkt-abcdef-1"}))
+
+        core.request("context.set", {"context_mode": "ticket", "actor": ["forged"]})
+        self.assertEqual(core.calls[-1], ("context.set", {"context_mode": "ticket"}))
+
+        # Legacy Core rejects context.set and context.get cleanly
+        legacy = FakeCore()
+        legacy.protocol = LEGACY_PROTOCOL
+        with self.assertRaises(CoreError):
+            legacy.request("context.set", {"context_mode": "ticket"})
+        with self.assertRaises(CoreError):
+            legacy.request("context.get", {})
+
+        # Multi-profile routes context.get/set to the selected profile
+        prof_a, prof_b = FakeCore(), FakeCore()
+        with ThreadingHTTPServer(("127.0.0.1", 0), make_handler(profiles={
+            "alpha": ("Alpha", prof_a),
+            "beta": ("Beta", prof_b),
+        })) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            port = server.server_address[1]
+            origin = f"http://127.0.0.1:{port}"
+            try:
+                status, _, _ = self._raw_request(
+                    port,
+                    "POST",
+                    "/api/call?profile=beta",
+                    json.dumps({"method": "context.set", "params": {"context_mode": "job"}}),
+                    {"Origin": origin, "Content-Type": "application/json"},
+                )
+                self.assertEqual(status, 200)
+                self.assertEqual(prof_a.calls, [])
+                self.assertEqual(prof_b.calls, [("context.set", {"context_mode": "job"})])
+            finally:
+                server.shutdown()
+                thread.join(timeout=3)
 
 
 if __name__ == "__main__":

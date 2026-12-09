@@ -673,6 +673,77 @@ export function canDeleteProject(snapshot) {
 
 export const MODALS = ["task", "ticket", "job", "knowledge", "settings", "people"];
 
+export const CONTEXT_MODES = [
+  {
+    value: "off",
+    label: "通常モード",
+    description: "セッション分離を提案しません。従来どおり同じセッションで作業を継続します（デフォルト）。",
+  },
+  {
+    value: "ticket",
+    label: "Ticket分離モード",
+    description: "Ticketの切り替え時に新規セッションへの移行を提案します。同一Ticket内のJobは継続します。",
+  },
+  {
+    value: "job",
+    label: "Job分離モード（実験的）",
+    description: "Jobの切り替え時にも新規セッションへの移行を提案します。同じTicket内でも分離を試せます。",
+  },
+];
+
+export function normalizeContextMode(value) {
+  return value === "ticket" || value === "job" ? value : "off";
+}
+
+export function formatBriefSize(briefSize) {
+  if (!briefSize || typeof briefSize !== "object") return "";
+  const chars = Number(briefSize.chars);
+  const bytes = Number(briefSize.bytes);
+  if (!Number.isFinite(chars) || !Number.isFinite(bytes)) return "";
+  return `${chars.toLocaleString("ja-JP")}文字 / ${bytes.toLocaleString("ja-JP")} bytes`;
+}
+
+export function completionEventTargets(events = []) {
+  if (!Array.isArray(events) || !events.length) return [];
+  const completed = events.filter(ev =>
+    ev
+    && ev.status === "completed"
+    && typeof ev.target === "string"
+    && (ev.target.startsWith("tkt-") || ev.target.startsWith("job-")),
+  );
+  if (!completed.length) return [];
+  const ticketOps = new Set(
+    completed
+      .filter(ev => ev.target.startsWith("tkt-") && typeof ev.operation === "string" && ev.operation)
+      .map(ev => ev.operation),
+  );
+  const seen = new Set();
+  const targets = [];
+  for (let i = completed.length - 1; i >= 0; i--) {
+    const ev = completed[i];
+    if (ev.target.startsWith("job-") && ev.operation && ticketOps.has(ev.operation)) continue;
+    if (seen.has(ev.target)) continue;
+    seen.add(ev.target);
+    targets.push(ev.target);
+  }
+  return targets;
+}
+
+export function routeFilters(route) {
+  return normalizeFilters(route?.filters);
+}
+
+function splitQueryTokens(searchParams, key) {
+  const tokens = [];
+  for (const raw of searchParams.getAll(key)) {
+    for (const part of String(raw || "").split(",")) {
+      const trimmed = part.trim();
+      if (trimmed) tokens.push(trimmed);
+    }
+  }
+  return tokens;
+}
+
 export function parseRoute(address) {
   const url = new URL(address, "http://localhost");
   const queryView = url.searchParams.get("view");
@@ -691,6 +762,14 @@ export function parseRoute(address) {
       : null;
   const rawDir = url.searchParams.get("dir") || url.searchParams.get("layout");
   const dir = rawDir === "horizontal" || rawDir === "vertical" ? rawDir : null;
+  const rawWork = url.searchParams.get("work");
+  const parsedFilters = normalizeFilters({
+    workOnly: rawWork === "1" || rawWork === "true",
+    statuses: splitQueryTokens(url.searchParams, "status"),
+    iconKeys: splitQueryTokens(url.searchParams, "icon"),
+    workerId: url.searchParams.get("worker") || "",
+    query: url.searchParams.get("q") || "",
+  });
   const result = {
     view,
     projectId: url.searchParams.get("project") || null,
@@ -701,6 +780,7 @@ export function parseRoute(address) {
     knowledgeId: modal === "knowledge" ? (url.searchParams.get("knowledge") || null) : null,
   };
   if (dir) result.dir = dir;
+  if (hasActiveFilters(parsedFilters)) result.filters = parsedFilters;
   return result;
 }
 
@@ -716,6 +796,12 @@ export function routeUrl(route = {}) {
   if (route.ticketId) query.set("ticket", route.ticketId);
   if (modal === "job" && route.jobId) query.set("job", route.jobId);
   if (modal === "knowledge" && route.knowledgeId) query.set("knowledge", route.knowledgeId);
+  const filters = normalizeFilters(route.filters);
+  if (filters.workOnly) query.set("work", "1");
+  if (filters.statuses.length) query.set("status", filters.statuses.join(","));
+  if (filters.iconKeys.length) query.set("icon", filters.iconKeys.join(","));
+  if (filters.workerId) query.set("worker", filters.workerId);
+  if (filters.query) query.set("q", filters.query);
   return "/?" + query.toString();
 }
 

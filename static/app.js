@@ -6,6 +6,10 @@ import {
   STATUS_LABELS,
   KNOWLEDGE_STATUS_LABELS,
   TIME_ZONES,
+  CONTEXT_MODES,
+  normalizeContextMode,
+  formatBriefSize,
+  completionEventTargets,
   DEFAULT_ICONS,
   PRESET_ICON_ASSETS,
   MAX_CUSTOM_ICON_BYTES,
@@ -22,6 +26,7 @@ import {
   projectIconKeys,
   parseDependsInput,
   visibleJobs,
+  normalizeFilters,
   activeFilterCount,
   hasActiveFilters,
   canDeleteTask,
@@ -30,6 +35,7 @@ import {
   formatTimestamp,
   formatEventTime,
   parseRoute,
+  routeFilters,
   routeUrl,
   recordTitle,
   workRows,
@@ -110,13 +116,12 @@ const state = {
   treeDirection: initialTreeDir.direction,
   treeDirectionExplicit: initialTreeDir.explicit,
   listFilter: "all",
-  filters: {
-    workOnly: false,
-    statuses: [],
-    iconKeys: [],
-    workerId: "",
-    query: "",
-  },
+  filters: routeFilters(initialRoute),
+  contextMode: "off",
+  contextSupported: true,
+  contextTransition: null,
+  contextSelectedTarget: null,
+  contextSelectedTicketId: null,
   customIcons: {},
   themeMode: "light", // "system" | "light" | "dark"
   resolvedTheme: "light",
@@ -164,6 +169,7 @@ let eventUpdates = Promise.resolve();
 let completed = {};
 let timeline = {};
 const taskDetails = new Map();
+const dismissedTransitions = new Set();
 let dependenciesEpoch = null;
 const dependenciesAttempted = new WeakSet();
 
@@ -617,26 +623,6 @@ function applyTimeZone(tz) {
 /* ================================
    Multi-condition Filters
    ================================ */
-function filterKey(projectId) {
-  return "ttjweb-work-only:" + (projectId || "");
-}
-
-function loadWorkOnly(projectId) {
-  try {
-    return localStorage.getItem(filterKey(projectId)) === "1";
-  } catch {
-    return false;
-  }
-}
-
-function saveWorkOnly(projectId, value) {
-  try {
-    localStorage.setItem(filterKey(projectId), value ? "1" : "0");
-  } catch {
-    // Ignore
-  }
-}
-
 function positionFilterPopover() {
   const pop = $("filter-popover");
   const btn = $("filter-btn");
@@ -697,6 +683,7 @@ function syncFilterControls() {
         else next.add(status);
         state.filters.statuses = [...next];
         if (!canvasView.userControlled) canvasView.initialized = false;
+        syncUrl("replace");
         render();
       };
       return chip;
@@ -731,6 +718,7 @@ function syncFilterControls() {
         else next.add(iconKey);
         state.filters.iconKeys = [...next];
         if (!canvasView.userControlled) canvasView.initialized = false;
+        syncUrl("replace");
         render();
       };
       return chip;
@@ -784,10 +772,10 @@ function closeFilterPopover() {
 
 function resetFilters() {
   state.filters = { workOnly: false, statuses: [], iconKeys: [], workerId: "", query: "" };
-  if (state.projectId) saveWorkOnly(state.projectId, false);
   const queryInput = $("filter-query-input");
   if (queryInput) queryInput.value = "";
   if (!canvasView.userControlled) canvasView.initialized = false;
+  syncUrl("replace");
   render();
 }
 
@@ -798,6 +786,7 @@ function currentRouteState() {
   const dirPart = (state.view === "tree" || state.treeDirectionExplicit)
     ? { dir: state.treeDirection }
     : {};
+  const filters = normalizeFilters(state.filters);
   if (modalState.open && modalState.kind) {
     return {
       view: state.view,
@@ -808,6 +797,7 @@ function currentRouteState() {
       modal: modalState.kind,
       jobId: modalState.kind === "job" ? modalState.id : null,
       knowledgeId: null,
+      filters,
     };
   }
   if (panelState.open && panelState.mode) {
@@ -821,6 +811,7 @@ function currentRouteState() {
       modal,
       jobId: null,
       knowledgeId: panelState.mode === "knowledge-detail" ? panelState.knowledgeId : null,
+      filters,
     };
   }
   return {
@@ -832,6 +823,7 @@ function currentRouteState() {
     modal: null,
     jobId: null,
     knowledgeId: null,
+    filters,
   };
 }
 
@@ -867,7 +859,8 @@ async function fetchMeta() {
 
 async function api(method, params = {}, signal) {
   if (leavingProfile) throw new DOMException("接続先を切り替えています。", "AbortError");
-  if (!method.endsWith(".list") && !method.endsWith(".get") && !method.endsWith(".snapshot") && !["events.wait", "project.board", "ticket.brief"].includes(method)) {
+  if (!method.endsWith(".list") && !method.endsWith(".get") && !method.endsWith(".snapshot")
+      && !["events.wait", "project.board", "ticket.brief", "context.transition", "context.resume", "context.set"].includes(method)) {
     params = { ...params, operation: params.operation ?? crypto.randomUUID() };
   }
   const response = await fetch(profileUrl("/api/call"), {
@@ -1009,7 +1002,9 @@ async function selectProject(id, selection = null, historyMode = "push") {
     }
   }
   state.projectId = id;
-  state.filters.workOnly = loadWorkOnly(id);
+  if (selection?.filters) {
+    state.filters = normalizeFilters(selection.filters);
+  }
   state.taskId = selection ? selection.taskId : null;
   state.ticketId = selection ? selection.ticketId : null;
   state.detail = null;
@@ -1163,11 +1158,234 @@ async function fetchTaskDetail(id) {
   if (modalState.open && modalState.kind === "task" && modalState.id === id) renderDetailModal();
 }
 
+async function loadContextMode(epoch = generation) {
+  if (!isCurrentProtocol()) {
+    state.contextSupported = false;
+    state.contextMode = "off";
+    state.contextTransition = null;
+    state.contextSelectedTarget = null;
+    state.contextSelectedTicketId = null;
+    return;
+  }
+  try {
+    const res = await api("context.get", {});
+    if (epoch !== generation) return;
+    state.contextSupported = true;
+    state.contextMode = normalizeContextMode(res?.context_mode);
+    if (state.contextMode === "off") {
+      state.contextTransition = null;
+      state.contextSelectedTarget = null;
+      state.contextSelectedTicketId = null;
+    }
+  } catch (error) {
+    if (epoch !== generation) return;
+    if (methodMissing(error)) {
+      state.contextSupported = false;
+      state.contextMode = "off";
+      state.contextTransition = null;
+      state.contextSelectedTarget = null;
+      state.contextSelectedTicketId = null;
+      return;
+    }
+    throw error;
+  }
+}
+
+async function setContextMode(mode) {
+  const next = normalizeContextMode(mode);
+  if (isReadOnly() || !state.contextSupported) return;
+  try {
+    const res = await api("context.set", { context_mode: next });
+    state.contextMode = normalizeContextMode(res?.context_mode ?? next);
+    if (state.contextMode === "off") {
+      state.contextTransition = null;
+      state.contextSelectedTarget = null;
+      state.contextSelectedTicketId = null;
+    }
+    renderContextTransitionBanner();
+    if (panelState.open && panelState.mode === "settings") renderSettingsPanel();
+    const label = CONTEXT_MODES.find(item => item.value === state.contextMode)?.label || state.contextMode;
+    showToast(`コンテキスト分離を「${label}」に設定しました`);
+  } catch (error) {
+    if (methodMissing(error)) {
+      state.contextSupported = false;
+      state.contextMode = "off";
+      if (panelState.open && panelState.mode === "settings") renderSettingsPanel();
+      return;
+    }
+    setPanelError(error.message || "設定の保存に失敗しました");
+  }
+}
+
+async function evaluateContextTransition(targets, epoch = generation) {
+  if (!state.contextSupported || !isCurrentProtocol() || !targets?.length) return;
+  for (const id of targets) {
+    try {
+      const res = await api("context.transition", { id });
+      if (epoch !== generation) return;
+      state.contextSupported = true;
+      state.contextMode = normalizeContextMode(res?.mode);
+      if (state.contextMode === "off") {
+        state.contextTransition = null;
+        state.contextSelectedTarget = null;
+        state.contextSelectedTicketId = null;
+        renderContextTransitionBanner();
+        return;
+      }
+      if (res?.should_propose) {
+        const key = res.dedupe_key || `${res.boundary}:${res.completed?.id || id}`;
+        if (dismissedTransitions.has(key) || state.contextTransition?.dedupe_key === key) {
+          return;
+        }
+        state.contextTransition = { ...res, dedupe_key: key };
+        if (res.selection === "unique" && res.next) {
+          state.contextSelectedTarget = res.next;
+          state.contextSelectedTicketId = res.next.ticket_id || null;
+        } else {
+          state.contextSelectedTarget = null;
+          state.contextSelectedTicketId = null;
+        }
+        renderContextTransitionBanner();
+        return;
+      }
+    } catch (error) {
+      if (epoch !== generation) return;
+      if (methodMissing(error)) {
+        state.contextSupported = false;
+        state.contextMode = "off";
+        state.contextTransition = null;
+        renderContextTransitionBanner();
+        return;
+      }
+    }
+  }
+}
+
+async function selectContextCandidate(ticketId) {
+  if (!ticketId || !state.contextTransition) return;
+  const dedupeKey = state.contextTransition.dedupe_key;
+  state.contextSelectedTicketId = ticketId;
+  state.contextSelectedTarget = null;
+  renderContextTransitionBanner();
+  try {
+    const resume = await api("context.resume", { id: ticketId });
+    if (state.contextTransition?.dedupe_key !== dedupeKey || state.contextSelectedTicketId !== ticketId) return;
+    state.contextSelectedTarget = resume;
+    renderContextTransitionBanner();
+  } catch (error) {
+    showError(error);
+  }
+}
+
+function dismissContextTransition() {
+  if (state.contextTransition?.dedupe_key) {
+    dismissedTransitions.add(state.contextTransition.dedupe_key);
+  }
+  state.contextTransition = null;
+  state.contextSelectedTarget = null;
+  state.contextSelectedTicketId = null;
+  renderContextTransitionBanner();
+}
+
+function renderContextTransitionBanner() {
+  const banner = $("context-transition-banner");
+  if (!banner) return;
+  const tr = state.contextTransition;
+  if (!tr || state.contextMode === "off" || !state.projectId) {
+    banner.hidden = true;
+    banner.replaceChildren();
+    return;
+  }
+  const isJob = tr.boundary === "job";
+  const completedLabel = isJob ? "完了したJob" : "完了したTicket";
+  const completedTitle = tr.completed?.title || tr.completed?.id || "";
+  const completedId = tr.completed?.id || "";
+
+  const head = node("div", "context-banner-head");
+  head.append(node(
+    "span",
+    "context-banner-title",
+    isJob ? "Job完了 · 新規セッションへの移行提案" : "Ticket完了 · 新規セッションへの移行提案",
+  ));
+
+  const meta = node("div", "context-banner-meta");
+  const completedSpan = node("span");
+  completedSpan.append(document.createTextNode(`${completedLabel}: `), node("strong", "", completedTitle));
+  if (completedId) completedSpan.append(document.createTextNode(` (${completedId})`));
+  meta.append(completedSpan);
+
+  const selected = state.contextSelectedTarget;
+  if (selected) {
+    const nextSpan = node("span");
+    const nextText = isJob
+      ? `${selected.job_title || selected.job_id} (${selected.job_id})`
+      : `${selected.ticket_title || selected.ticket_id} (${selected.ticket_id} / ${selected.job_id})`;
+    nextSpan.append(document.createTextNode("次の作業: "), node("strong", "", nextText));
+    meta.append(nextSpan);
+  }
+
+  const benefit = node(
+    "p",
+    "context-banner-benefit",
+    "新しいセッションで開始すると、過去の作業ログによるコンテキスト蓄積を抑えられます（任意・現在のセッションもそのまま継続できます）。",
+  );
+
+  const children = [head, meta, benefit];
+
+  if (tr.selection === "ambiguous" && Array.isArray(tr.candidates) && tr.candidates.length) {
+    children.push(node("p", "context-banner-benefit", "実行可能な次のTicket候補が複数あります。再開する対象を選択してください。"));
+    const candWrap = node("div", "context-candidates");
+    for (const cand of tr.candidates) {
+      const btn = node("button", "context-candidate-btn" + (state.contextSelectedTicketId === cand.ticket_id ? " is-selected" : ""));
+      btn.type = "button";
+      btn.textContent = `${cand.ticket_title || cand.ticket_id} (${cand.ticket_id})`;
+      btn.onclick = () => selectContextCandidate(cand.ticket_id);
+      candWrap.append(btn);
+    }
+    children.push(candWrap);
+  }
+
+  const actions = node("div", "context-banner-actions");
+  const copyBtn = node("button", "btn primary sm", "再開指示をコピー");
+  copyBtn.type = "button";
+  copyBtn.disabled = !selected?.resume_prompt;
+  copyBtn.onclick = () => {
+    if (selected?.resume_prompt) {
+      copyText(selected.resume_prompt, "再開指示をコピーしました");
+    }
+  };
+
+  const keepBtn = node("button", "btn secondary sm", "現在のセッションで継続");
+  keepBtn.type = "button";
+  keepBtn.onclick = () => dismissContextTransition();
+
+  actions.append(copyBtn, keepBtn);
+  const briefLabel = formatBriefSize(selected?.brief_size);
+  if (briefLabel) {
+    actions.append(node("span", "context-brief-size", `Briefサイズ: ${briefLabel}`));
+  }
+  children.push(actions);
+
+  if (selected?.resume_prompt) {
+    const details = node("details", "context-prompt-details");
+    details.append(
+      node("summary", "", "再開指示の内容を確認"),
+      node("pre", "context-prompt-preview", selected.resume_prompt),
+    );
+    children.push(details);
+  }
+
+  banner.replaceChildren(...children);
+  banner.hidden = false;
+}
+
 function updateFromEvents(batch, epoch) {
   const apply = async () => {
     if (epoch !== generation || batch.cursor <= (state.snapshot?.cursor ?? -1)) return;
+    const completedTargets = completionEventTargets(batch.events);
     if (!lightweightBoard) {
       if (batch.events.length) await refresh(epoch);
+      if (completedTargets.length) evaluateContextTransition(completedTargets, epoch);
       return;
     }
     const previous = state.snapshot;
@@ -1213,6 +1431,8 @@ function updateFromEvents(batch, epoch) {
     }
     if (epoch !== generation) return;
     render();
+    const appliedCompleted = completionEventTargets(update.events);
+    if (appliedCompleted.length) evaluateContextTransition(appliedCompleted, epoch);
   };
   const update = eventUpdates.then(apply);
   eventUpdates = update.catch(() => {});
@@ -1433,6 +1653,7 @@ function renderHeaderState() {
       projectId: state.projectId,
       taskId: state.taskId,
       ticketId: state.ticketId,
+      filters: state.filters,
     }));
     if (view === state.view) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
@@ -3243,6 +3464,13 @@ function openPanelModal(mode, extra = {}) {
   renderPanelModal();
   const dlg = $("panel-modal");
   if (!dlg.open) dlg.showModal();
+  if (mode === "settings") {
+    loadContextMode(generation)
+      .then(() => {
+        if (panelState.open && panelState.mode === "settings") renderSettingsPanel();
+      })
+      .catch(() => {});
+  }
 }
 
 function closePanelModal({ sync = true, historyMode = "push" } = {}) {
@@ -3396,6 +3624,35 @@ function renderSettingsPanel() {
       tz => applyTimeZone(tz),
     ),
   ));
+
+  // 2.5 Context Isolation Mode (backed by TTJCore profile)
+  const ctxControl = segmentedControl(
+    CONTEXT_MODES.map(item => [item.value, item.label]),
+    state.contextMode,
+    mode => setContextMode(mode),
+  );
+  const ctxDisabled = isReadOnly() || !state.contextSupported;
+  for (const btn of ctxControl.querySelectorAll("button")) {
+    btn.disabled = ctxDisabled;
+    if (ctxDisabled) {
+      btn.title = !state.contextSupported
+        ? "接続中の TTJCore はコンテキスト分離モードに未対応です"
+        : READ_ONLY_TIP;
+    }
+  }
+  const ctxList = node("div", "context-mode-list");
+  for (const item of CONTEXT_MODES) {
+    const row = node("div", "context-mode-item" + (state.contextMode === item.value ? " is-active" : ""));
+    row.append(node("strong", "", item.label), document.createTextNode(item.description));
+    ctxList.append(row);
+  }
+  const ctxChildren = [ctxControl, ctxList];
+  if (!state.contextSupported) {
+    ctxChildren.push(node("p", "helper", "接続中の TTJCore はコンテキスト分離モードに未対応です。"));
+  } else {
+    ctxChildren.push(node("p", "helper", "設定は接続中の TTJCore プロファイルに保存され、CLI（ttjcore work context-mode）と即時同期します。"));
+  }
+  sections.push(detailSection("コンテキスト分離", ...ctxChildren));
 
   // 3. Connection Info (host config read-only)
   const infoList = node("div", "info-kv-list");
@@ -3889,6 +4146,7 @@ function render() {
   $("welcome").hidden = hasProject;
   $("workbench").hidden = !hasProject;
   renderHeaderState();
+  renderContextTransitionBanner();
   renderCompleted();
   renderWatches();
   renderFindings();
@@ -4153,6 +4411,7 @@ function openCustomIconDialog(existingKey = null) {
         delete nextIcons[existingKey];
         if (state.filters.iconKeys.includes(existingKey)) {
           state.filters.iconKeys = state.filters.iconKeys.map(k => (k === existingKey ? nextKey : k));
+          syncUrl("replace");
         }
       }
       nextIcons[nextKey] = {
@@ -4304,6 +4563,7 @@ function openDeleteCustomIconDialog(key) {
       await api("icons.delete", { ...(project ? { project } : {}), key });
       await loadCoreIcons(generation);
       state.filters.iconKeys = state.filters.iconKeys.filter(item => item !== key);
+      syncUrl("replace");
       render();
       showToast("カスタムアイコンを削除しました");
       return;
@@ -4313,6 +4573,7 @@ function openDeleteCustomIconDialog(key) {
     state.customIcons = nextIcons;
     state.filters.iconKeys = state.filters.iconKeys.filter(k => k !== key);
     saveCustomIcons();
+    syncUrl("replace");
     render();
     showToast(`アイコンキー「${key}」を削除しました`);
   }, "削除する", container => {
@@ -5289,20 +5550,22 @@ $("filter-reset").onclick = resetFilters;
 $("filter-work-only-check").onchange = event => {
   if (!state.projectId) return;
   state.filters.workOnly = Boolean(event.target.checked);
-  saveWorkOnly(state.projectId, state.filters.workOnly);
   if (!canvasView.userControlled) canvasView.initialized = false;
+  syncUrl("replace");
   render();
 };
 
 $("filter-worker-select").onchange = event => {
   state.filters.workerId = event.target.value || "";
   if (!canvasView.userControlled) canvasView.initialized = false;
+  syncUrl("replace");
   render();
 };
 
 $("filter-query-input").oninput = event => {
   state.filters.query = event.target.value || "";
   if (!canvasView.userControlled) canvasView.initialized = false;
+  syncUrl("replace");
   render();
 };
 
@@ -5418,8 +5681,14 @@ window.addEventListener("popstate", () => {
     canvasView.initialized = false;
     canvasView.userControlled = false;
   }
+  const nextFilters = routeFilters(route);
+  const filtersChanged = JSON.stringify(normalizeFilters(state.filters)) !== JSON.stringify(nextFilters);
+  state.filters = nextFilters;
+  const queryInput = $("filter-query-input");
+  if (queryInput) queryInput.value = state.filters.query || "";
+  if (filtersChanged && !canvasView.userControlled) canvasView.initialized = false;
   if (route.projectId && route.projectId !== state.projectId && state.projects.some(p => p.record.id === route.projectId)) {
-    selectProject(route.projectId, { taskId: route.taskId, ticketId: route.ticketId }, "none")
+    selectProject(route.projectId, { taskId: route.taskId, ticketId: route.ticketId, filters: nextFilters }, "none")
       .then(() => applyRouteModal(route, { historyMode: "none" }))
       .catch(showError);
     return;
@@ -5451,10 +5720,10 @@ async function bootstrapApp() {
     if (initialRoute.modal === "settings" && state.config.profiles) {
       openPanelModal("settings", { historyMode: "none" });
     }
-    await loadPeople();
+    await Promise.all([loadPeople(), loadContextMode(generation)]);
     await loadProjects(
       state.projectId || initialRoute.projectId,
-      { taskId: initialRoute.taskId, ticketId: initialRoute.ticketId },
+      { taskId: initialRoute.taskId, ticketId: initialRoute.ticketId, filters: routeFilters(initialRoute) },
       "none",
     );
     clearError();

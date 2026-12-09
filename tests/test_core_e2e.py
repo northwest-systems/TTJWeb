@@ -433,6 +433,110 @@ class RealCoreE2ETests(unittest.TestCase):
         pj_now = psnap["project"]
         self.call_ok("project.delete", {"id": pj_id, "revision": pj_now["revision"], "reason": "done"})
 
+    def test_context_mode_sync_transition_candidates_and_off_return(self):
+        # Default mode is off
+        self.assertEqual(self.call_ok("context.get"), {"context_mode": "off"})
+
+        # TTJWeb change is immediately visible in CLI
+        self.assertEqual(self.call_ok("context.set", {"context_mode": "ticket"}), {"context_mode": "ticket"})
+        cli_out = subprocess.run(
+            [REAL_CORE, "--home", self.home, "work", "context-mode"],
+            env=isolated_core_env(),
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(cli_out.stdout.strip(), "ticket")
+
+        # CLI change is immediately visible in TTJWeb without Core restart
+        subprocess.run(
+            [REAL_CORE, "--home", self.home, "work", "context-mode", "job"],
+            env=isolated_core_env(),
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(self.call_ok("context.get"), {"context_mode": "job"})
+
+        # Build a Ticket with 2 Jobs and 2 dependent Tickets
+        pj_id = self.call_ok("project.create", {"record": {"name": "Context E2E"}})["record"]["id"]
+        wkr_id = self.call_ok("worker.create", {"record": {"name": "Worker 1"}})["record"]["id"]
+        tsk_id = self.call_ok("task.create", {
+            "parent": pj_id,
+            "record": {"title": "Flow", "criteria": ["done"]},
+        })["record"]["id"]
+        tkt1 = self.call_ok("ticket.create", {
+            "record": {
+                "task": tsk_id,
+                "worker": wkr_id,
+                "title": "Root",
+                "jobs": [
+                    {"title": "Job 1", "criteria": ["j1"]},
+                    {"title": "Job 2", "criteria": ["j2"]},
+                ],
+            },
+        })["record"]
+        tkt_a = self.call_ok("ticket.create", {
+            "record": {
+                "task": tsk_id,
+                "worker": wkr_id,
+                "title": "Next A",
+                "depends": [tkt1["id"]],
+                "jobs": [{"title": "Job A", "criteria": ["a"]}],
+            },
+        })["record"]
+        tkt_b = self.call_ok("ticket.create", {
+            "record": {
+                "task": tsk_id,
+                "worker": wkr_id,
+                "title": "Next B",
+                "depends": [tkt1["id"]],
+                "jobs": [{"title": "Job B", "criteria": ["b"]}],
+            },
+        })["record"]
+
+        # Complete Job 1 -> job mode proposes Job 2 with brief size and resume prompt
+        j1_id, j2_id = tkt1["jobs"][0]["id"], tkt1["jobs"][1]["id"]
+        j1 = self.call_ok("job.get", {"id": j1_id, "summary": True})
+        self.call_ok("status.set", {"id": j1_id, "revision": j1["revision"], "status": "doing"})
+        j1 = self.call_ok("job.get", {"id": j1_id, "summary": True})
+        self.call_ok("status.set", {"id": j1_id, "revision": j1["revision"], "status": "completed", "result": "j1 ok"})
+
+        tr_job = self.call_ok("context.transition", {"id": j1_id})
+        self.assertTrue(tr_job["should_propose"])
+        self.assertEqual(tr_job["boundary"], "job")
+        self.assertEqual(tr_job["selection"], "unique")
+        self.assertEqual(tr_job["next"]["job_id"], j2_id)
+        self.assertIn(f"Job: {j2_id}", tr_job["next"]["resume_prompt"])
+        self.assertGreater(tr_job["next"]["brief_size"]["chars"], 0)
+        self.assertGreater(tr_job["next"]["brief_size"]["bytes"], 0)
+
+        # Complete Job 2 -> Ticket completes and unblocks Next A & Next B (ambiguous candidates)
+        j2 = self.call_ok("job.get", {"id": j2_id, "summary": True})
+        self.call_ok("status.set", {"id": j2_id, "revision": j2["revision"], "status": "doing"})
+        j2 = self.call_ok("job.get", {"id": j2_id, "summary": True})
+        self.call_ok("status.set", {"id": j2_id, "revision": j2["revision"], "status": "completed", "result": "j2 ok"})
+
+        tr_tkt = self.call_ok("context.transition", {"id": tkt1["id"]})
+        self.assertTrue(tr_tkt["should_propose"])
+        self.assertEqual(tr_tkt["boundary"], "ticket")
+        self.assertEqual(tr_tkt["selection"], "ambiguous")
+        self.assertEqual({c["ticket_id"] for c in tr_tkt["candidates"]}, {tkt_a["id"], tkt_b["id"]})
+
+        # Selecting one candidate calls context.resume and yields prompt + brief size
+        resume_a = self.call_ok("context.resume", {"id": tkt_a["id"]})
+        self.assertEqual(resume_a["ticket_id"], tkt_a["id"])
+        self.assertIn(f"Ticket: {tkt_a['id']}", resume_a["resume_prompt"])
+        self.assertGreater(resume_a["brief_size"]["bytes"], 0)
+
+        # Returning to off immediately stops proposals without changing records
+        cursor_before = self.call_ok("events.list")["cursor"]
+        self.assertEqual(self.call_ok("context.set", {"context_mode": "off"}), {"context_mode": "off"})
+        self.assertEqual(self.call_ok("context.transition", {"id": tkt1["id"]}), {"mode": "off", "should_propose": False})
+        self.assertEqual(self.call_ok("events.list")["cursor"], cursor_before)
+
 
 if __name__ == "__main__":
     unittest.main()
