@@ -37,6 +37,7 @@ READ = {
     "knowledge.get",
     "knowledge.list",
     "events.wait", "events.list",
+    "context.get", "context.transition", "context.resume",
 }
 EDIT = {
     "project.create",
@@ -62,6 +63,7 @@ EDIT = {
     "handoff.clear",
     "icons.upsert",
     "icons.delete",
+    "context.set",
 }
 EXECUTE = {"run.start", "run.wait", "run.finish"}
 WRITE = EDIT | EXECUTE
@@ -417,6 +419,8 @@ class CoreClient:
             if method not in LEGACY_READ:
                 raise CoreError("Method not found", -32601)
         if method in READ:
+            return self.invoke(method, params)
+        if method == "context.set":
             return self.invoke(method, params)
         reason = params.get("reason")
         if not isinstance(reason, str) or not reason.strip():

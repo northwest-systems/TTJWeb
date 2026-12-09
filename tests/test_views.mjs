@@ -30,7 +30,12 @@ import {
   canDeleteProject,
   formatTimestamp,
   MODALS,
+  CONTEXT_MODES,
+  normalizeContextMode,
+  formatBriefSize,
+  completionEventTargets,
   parseRoute,
+  routeFilters,
   routeUrl,
   workRows,
   projectSummary,
@@ -1193,4 +1198,85 @@ test("kanbanColumns hides unselected status columns when statuses filter is acti
   assert.deepEqual(comboWorkOnly.map(col => col.key), ["todo", "canceled"]);
   assert.deepEqual(comboWorkOnly.find(col => col.key === "todo").cards.map(c => c.ticketId), ["tkt-a5"]);
   assert.deepEqual(comboWorkOnly.find(col => col.key === "canceled").cards, []);
+});
+
+test("parseRoute and routeUrl preserve all filter fields and omit defaults cleanly", () => {
+  const filters = {
+    workOnly: true,
+    statuses: ["todo", "doing"],
+    iconKeys: ["edit", "test"],
+    workerId: "wkr-1",
+    query: "結合確認",
+  };
+  const route = {
+    view: "kanban",
+    projectId: "pj-1",
+    taskId: "tsk-1",
+    ticketId: null,
+    modal: null,
+    jobId: null,
+    knowledgeId: null,
+    filters,
+  };
+  const url = routeUrl(route);
+  const parsed = parseRoute(url);
+  assert.deepEqual(parsed, route);
+  assert.deepEqual(routeFilters(parsed), filters);
+
+  // Empty/default filters are omitted from URL and routeFilters returns clean defaults
+  const cleanUrl = routeUrl({
+    view: "tree",
+    projectId: "pj-1",
+    filters: { workOnly: false, statuses: [], iconKeys: [], workerId: "", query: "   " },
+  });
+  assert.equal(cleanUrl, "/?view=tree&project=pj-1");
+  const cleanParsed = parseRoute(cleanUrl);
+  assert.equal("filters" in cleanParsed, false);
+  assert.deepEqual(routeFilters(cleanParsed), {
+    workOnly: false,
+    statuses: [],
+    iconKeys: [],
+    workerId: "",
+    query: "",
+  });
+
+  // Invalid statuses are dropped and repeated/comma-separated params are deduplicated
+  const noisy = parseRoute("/list?project=pj-1&work=1&status=doing,bogus,todo&status=doing&icon=edit,test,edit&worker=wkr-2&q=api");
+  assert.equal(noisy.view, "list");
+  assert.deepEqual(noisy.filters, {
+    workOnly: true,
+    statuses: ["doing", "todo"],
+    iconKeys: ["edit", "test"],
+    workerId: "wkr-2",
+    query: "api",
+  });
+});
+
+test("context mode helpers normalize modes, format brief size, and deduplicate simultaneous completions", () => {
+  assert.deepEqual(CONTEXT_MODES.map(m => m.value), ["off", "ticket", "job"]);
+  assert.equal(normalizeContextMode("off"), "off");
+  assert.equal(normalizeContextMode("ticket"), "ticket");
+  assert.equal(normalizeContextMode("job"), "job");
+  assert.equal(normalizeContextMode("unknown"), "off");
+  assert.equal(normalizeContextMode(null), "off");
+
+  assert.equal(formatBriefSize({ chars: 420, bytes: 612 }), "420文字 / 612 bytes");
+  assert.equal(formatBriefSize(null), "");
+
+  // Same operation completing last Job and its Ticket deduplicates to Ticket target only
+  const targets = completionEventTargets([
+    { id: 1, target: "job-abc-1", status: "doing", operation: "op-0" },
+    { id: 2, target: "job-abc-1", status: "completed", operation: "op-1" },
+    { id: 3, target: "tkt-abc-1", status: "completed", operation: "op-1" },
+    { id: 4, target: "tsk-abc-1", status: "completed", operation: "op-1" },
+  ]);
+  assert.deepEqual(targets, ["tkt-abc-1"]);
+
+  // Mid-ticket Job completion without Ticket completion keeps the Job target
+  assert.deepEqual(
+    completionEventTargets([
+      { id: 5, target: "job-abc-2", status: "completed", operation: "op-2" },
+    ]),
+    ["job-abc-2"],
+  );
 });
